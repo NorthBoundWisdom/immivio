@@ -196,24 +196,19 @@ func receive(id: int, payload: String) -> bool:
 	var expected: Dictionary = pending[id]
 	pending.erase(id)
 	var data: Variant = JSON.parse_string(payload)
-	if not data is Dictionary or data.get("server_id", "") != expected.server_id:
-		return true
 	if expected.get("queue_part_lookup", false):
 		if int(_queue_part_lookup.get("id", -1)) != id:
 			return true
 		var intent := _queue_part_lookup.duplicate(true)
 		_queue_part_lookup.clear()
-		var item: Dictionary = data.get("detail", {}) if data.get("state") == "ready" else {}
-		var parts: Array = _prepare_parts(item)
-		var selected := _playable_part(intent.node, item, parts)
-		var result := (
-			_play_selection(selected, intent.position, parts, str(item.get("uri", "")))
-			if not selected.is_empty()
-			else _play_selection(intent.node, intent.position, [], "")
-		)
+		if not data is Dictionary or data.get("server_id", "") != expected.server_id:
+			data = {}
+		var result := _resolved_part_selection(intent, data)
 		var ready: Callable = intent.ready
 		if ready.is_valid():
 			ready.call(result)
+		return true
+	if not data is Dictionary or data.get("server_id", "") != expected.server_id:
 		return true
 	if int(data.get("generation", -1)) != generation:
 		return true
@@ -223,14 +218,7 @@ func receive(id: int, payload: String) -> bool:
 		var intent := _part_playback.duplicate(true)
 		_part_playback.clear()
 		menu.status = ""
-		var item: Dictionary = data.get("detail", {}) if data.get("state") == "ready" else {}
-		var parts: Array = _prepare_parts(item)
-		var selected := _playable_part(intent.node, item, parts)
-		var result := (
-			_play_selection(selected, intent.position, parts, str(item.get("uri", "")))
-			if not selected.is_empty()
-			else _play_selection(intent.node, intent.position, [], "")
-		)
+		var result := _resolved_part_selection(intent, data)
 		_choose_playback(result)
 		return true
 	if data.get("state") != "ready":
@@ -900,6 +888,15 @@ func choose(row: Dictionary) -> void:
 	menu.refresh()
 
 
+func _resolved_part_selection(intent: Dictionary, data: Dictionary) -> Dictionary:
+	var movie: Dictionary = data.get("detail", {}) if data.get("state") == "ready" else {}
+	var parts := _prepare_parts(movie)
+	var selected := _playable_part(intent.node, movie, parts)
+	if selected.is_empty():
+		return _play_selection(intent.node, intent.position, [], "")
+	return _play_selection(selected, intent.position, parts, str(movie.uri))
+
+
 func _prepare_parts(movie: Dictionary) -> Array:
 	var parts: Array = movie.get("parts", []).duplicate(true)
 	movie.erase("parts")
@@ -917,10 +914,10 @@ func _prepare_parts(movie: Dictionary) -> Array:
 		part.title = str(movie.title) + " · " + str(part.part_label)
 	if not parts.is_empty():
 		movie.parts = parts
-	if parts.size() > 1:
-		var uri := str(movie.get("uri", ""))
-		if not uri.is_empty():
-			_part_movies.erase(uri)
+	var uri := str(movie.get("uri", ""))
+	if not uri.is_empty() and not movie.has("parts_error"):
+		_part_movies.erase(uri)
+		if parts.size() > 1:
 			_part_movies[uri] = {
 				"uri": uri,
 				"parts": parts.duplicate(true),

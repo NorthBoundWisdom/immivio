@@ -8,7 +8,7 @@
  #include "libavutil/internal.h"
  
  #include "avcodec.h"
-@@ -61,7 +62,56 @@
+@@ -61,7 +62,59 @@
      // Ref. MediaFormat KEY_OPERATING_RATE
      int operating_rate;
      int priority;
@@ -47,6 +47,9 @@
 +            tid = (p[1] & 7) - 1;
 +            if (!layer && type == 33 && end - p >= 3)
 +                s->hevc_max_tid = (p[2] >> 1) & 7;
++            /* Once a slice starts, ordinary playback needs no payload scan. */
++            if (type < 32 && (!safe || avctx->skip_frame < AVDISCARD_NONREF))
++                return 0;
 +            if (!layer && type <= 8 && !(type & 1) &&
 +                tid >= 0 && tid == s->hevc_max_tid)
 +                picture = 1;
@@ -65,7 +68,7 @@
  
  static av_cold int mediacodec_decode_close(AVCodecContext *avctx)
  {
-@@ -499,6 +549,7 @@
+@@ -499,6 +552,7 @@
  {
      MediaCodecContext *s = avctx->priv_data;
      int ret = mediacodec_decode_init_once(avctx);
@@ -73,7 +76,7 @@
      if (ret < 0 && avctx->codec_type == AVMEDIA_TYPE_VIDEO &&
          (s->priority >= 0 || s->operating_rate > 0)) {
          av_log(avctx, AV_LOG_WARNING, "MediaCodec hints rejected; retrying without hints\n");
-@@ -513,6 +564,10 @@
+@@ -513,6 +567,10 @@
      MediaCodecContext *s = avctx->priv_data;
      int ret;
      ssize_t index;
@@ -84,7 +87,7 @@
  
      /* In delay_flush mode, wait until the user has released or rendered
         all retained frames. */
-@@ -541,11 +596,22 @@
+@@ -541,11 +599,22 @@
                   * return EAGAIN, which violate the design.
                   */
                  if (ff_AMediaCodec_infoTryAgainLater(s->ctx->codec, index) &&
@@ -108,7 +111,7 @@
          }
  
          /* try to flush any buffered packet data */
-@@ -575,6 +641,10 @@
+@@ -575,6 +644,10 @@
  
          /* fetch new packet or eof */
          ret = ff_decode_get_packet(avctx, &s->buffered_pkt);
