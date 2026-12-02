@@ -24,6 +24,7 @@ const CREDITS := [
 	[
 		"Playback & decoding",
 		[
+			["Thru3D Media Player", "https://github.com/zerochocobo/Thru3D-Media-Player"],
 			["mpv (mpv-android 2026-09-17)", "GPL-2.0-or-later"],
 			["FFmpeg", "GPL-3.0-or-later"],
 			["libplacebo", "LGPL-2.1-or-later"],

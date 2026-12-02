@@ -8,7 +8,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	for provider in ["emby", "jellyfin", "plex", "xbvr", "smb", "dlna", "local"]:
+	for provider in ["emby", "jellyfin", "fnos", "plex", "xbvr", "smb", "dlna", "local"]:
 		assert(
 			preload("res://scripts/menu_icons.gd").texture(Providers.key(provider)).get_width() > 0
 		)

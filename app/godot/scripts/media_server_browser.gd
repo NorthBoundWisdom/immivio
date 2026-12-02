@@ -274,7 +274,7 @@ func receive(id: int, payload: String) -> bool:
 				detail.parts = parts
 			menu.status = str(detail.get("parts_error", menu.status))
 			for local in _local_resume():
-				if local.uri == detail.get("uri"):
+				if local.uri == detail.get("uri") and not detail.get("server_position", false):
 					detail.position_ms = local.position_ms
 				for part in parts:
 					if local.uri == part.uri:
@@ -354,8 +354,11 @@ func _local_resume() -> Array:
 
 func _resume_entries() -> Array:
 	var result: Array = []
+	var remote: Array = home_data.get("resume", [])
+	if server.get("provider") == "fnos" and home_data.has("resume"):
+		return remote.slice(0, 1)
 	_append_unique(result, _local_resume())
-	_append_unique(result, home_data.get("resume", []))
+	_append_unique(result, remote)
 	return result.slice(0, 1)
 
 
@@ -492,6 +495,9 @@ func rows() -> Array[Dictionary]:
 			for item in entries:
 				result.append(_node_row(item))
 		"libraries":
+			if server.get("provider") == "fnos":
+				for item in _resume_entries():
+					result.append(_node_row(item).merged({"resume": true}))
 			for item in home_data.get("libraries", []):
 				result.append(
 					{
@@ -743,6 +749,9 @@ func choose(row: Dictionary) -> void:
 	elif row.has("container_node"):
 		_remember()
 		folder_path.append(row.container_node)
+		if server.get("provider") == "fnos":
+			query.parent_type = row.container_node.get("type", "")
+			query.series_id = row.container_node.get("series_id", "")
 		query.parent_id = row.container_node.id
 		query.mode = "folders"
 		browse()
@@ -774,9 +783,7 @@ func choose(row: Dictionary) -> void:
 			query.erase("exclude_" + category)
 			query.erase("unclassified")
 			labels[category + "/" + str(item.id)] = str(item.name)
-		query.erase("mode")
-		query.erase("parent_id")
-		folder_path.clear()
+		_leave_folder()
 		browse()
 	elif row.has("scene"):
 		_remember()
@@ -818,7 +825,7 @@ func choose(row: Dictionary) -> void:
 		browse()
 	elif row.has("reset"):
 		var context := {}
-		for key in ["mode", "parent_id", "favorites"]:
+		for key in ["mode", "parent_id", "parent_type", "series_id", "favorites"]:
 			if query.has(key):
 				context[key] = query[key]
 		query = {"page": 1, "q": "", "all_tags": true}
@@ -869,6 +876,8 @@ func _play(node: Dictionary, position: int) -> void:
 		selection.parts = detail.parts
 		selection.movie_uri = detail.uri
 		selection.queue_uri = node.uri
+	if position < 0 and node.get("server_position", false):
+		position = int(node.get("position_ms", 0))
 	selection.start_ms = position
 	menu.choose_video(str(node.uri), str(node.get("title", "Video")))
 
@@ -1250,12 +1259,16 @@ func _keyboard_action(target: int) -> bool:
 					get_candidates()
 				else:
 					query.q = text
-					query.erase("mode")
-					query.erase("parent_id")
-					folder_path.clear()
+					_leave_folder()
 					browse()
 	menu.refresh()
 	return true
+
+
+func _leave_folder() -> void:
+	for key in ["mode", "parent_id", "parent_type", "series_id"]:
+		query.erase(key)
+	folder_path.clear()
 
 
 func _navigation() -> Array:

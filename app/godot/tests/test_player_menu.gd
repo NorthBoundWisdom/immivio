@@ -572,6 +572,19 @@ func _run() -> void:
 	)
 	video.control.duration_ms = 60000
 	menu.refresh_values()
+	main.seek_step = 5
+	menu.refresh_values()
+	check(
+		click(menu, Menu.STEP_FORWARD) and video.control.target_ms == 21000,
+		"Forward step button uses the configured seconds"
+	)
+	video.control.reject()
+	check(
+		click(menu, Menu.STEP_BACK) and video.control.target_ms == 11000,
+		"Backward step button uses the configured seconds"
+	)
+	video.control.reject()
+	main.seek_step = 10
 	check(
 		(
 			not menu.text_snapshot().contains("Press trigger")

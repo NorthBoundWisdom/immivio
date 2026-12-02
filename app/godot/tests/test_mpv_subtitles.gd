@@ -24,6 +24,13 @@ class Host:
 		return 0
 
 
+class BitmapHost:
+	extends Host
+
+	func get_mpv_subtitle_bitmap(_id: int, _handle: int, _version: int) -> PackedByteArray:
+		return PackedByteArray()
+
+
 func check(value: bool, message: String) -> void:
 	checks += 1
 	if not value:
@@ -161,6 +168,15 @@ func _initialize() -> void:
 			"Unsupported bitmap track cannot reach the native host"
 		)
 	video.geometry = 0
+	video.platform = BitmapHost.new()
+	check(
+		video.set_subtitle_track(5) and video.subtitle_tracks(true).size() == 2,
+		"Flat primary selection accepts PGS while secondary stays text-only"
+	)
+	video.geometry = 1
+	check(not video.set_subtitle_track(5), "Immersive picker excludes flat bitmap subtitles")
+	video.geometry = 0
+	video.platform = host
 	check(video.set_subtitle_track(12), "Restore selected text track for remaining controls")
 	host.accepted = false
 	check(

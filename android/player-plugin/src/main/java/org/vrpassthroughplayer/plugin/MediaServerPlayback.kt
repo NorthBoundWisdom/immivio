@@ -86,7 +86,11 @@ internal class MediaServerPlaybackReporter(
         state: MediaServerPlaybackState,
     ) {
         val sequence = token.toLongOrNull()?.takeIf { it > 0 } ?: return
-        if (closed || token == retiredToken || account.provider !in setOf("emby", "jellyfin"))
+        if (
+            closed ||
+                token == retiredToken ||
+                account.provider !in setOf("emby", "jellyfin", "fnos")
+        )
             return
         if (current?.token != token) {
             if (sequence <= lastToken) return

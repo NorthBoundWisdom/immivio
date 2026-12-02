@@ -417,6 +417,7 @@ needs_exe_wrapper = true
         "mpv_quest_vsync_api_version",
         "mpv_quest_vsync_update",
         "mpv_immivio_surface_released",
+        "mpv_quest_get_pgs",
     ]:
         if not re.search(r"\b" + symbol + r"$", exports, re.M):
             raise RuntimeError(f"Required public libmpv API missing: {symbol}")

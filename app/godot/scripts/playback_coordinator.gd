@@ -283,6 +283,8 @@ func _on_menu_action(operation: String) -> void:
 					"audio", "prefer_clone_voice", host.video.prefer_clone_voice
 				)
 				host.settings.save(host.settings_path)
+		"seek_back", "seek_forward":
+			host.video.seek_relative(host.seek_step * (-1000 if operation == "seek_back" else 1000))
 		"previous_video":
 			_navigate_video(-1)
 		"next_video":
@@ -355,7 +357,7 @@ func _on_player_setting(key: String, value: Variant) -> void:
 			host.video.set_subtitle_below_screen(bool(value))
 		"dual_subtitles":
 			host.video.dual_subtitles.set_enabled(bool(value))
-		"subtitle_distance", "subtitle_position", "subtitle_direction", "subtitle_follow_view", "hdr_to_sdr":
+		"subtitle_depth_mode", "subtitle_distance", "subtitle_position", "subtitle_direction", "subtitle_follow_view", "hdr_to_sdr":
 			host.settings_controller._on_setting_changed(key, value)
 		"viewing_eye":
 			host.video.set_viewing_eye(int(value))

@@ -4,11 +4,13 @@ var requested_track := 0
 var sequence := 0
 var text := ""
 var cue: Dictionary = {}
+var bitmap := {}
 
 
 func clear(reset_sequence: bool = false) -> void:
 	text = ""
 	cue = {}
+	bitmap = {}
 	if reset_sequence:
 		sequence = 0
 
@@ -44,6 +46,12 @@ func observe(snapshot: Dictionary, session_id: int, pair: Dictionary) -> bool:
 		return true
 	var actual := int(snapshot.get("track_id", 0))
 	if actual <= 0 or (requested_track > 0 and actual != requested_track):
+		return true
+	var pixels: Variant = snapshot.get("bitmap", {})
+	if pixels is Dictionary and pixels.get("visible", false):
+		bitmap = pixels.duplicate()
+		for key in ["mpv_source_handle", "generation", "source_epoch"]:
+			bitmap[key] = snapshot[key]
 		return true
 	var start := str(snapshot.get("start_seconds", ""))
 	var end := str(snapshot.get("end_seconds", ""))

@@ -2,6 +2,8 @@ extends RefCounted
 
 # Original vector glyphs, generated once and shared by both ray menus.
 const PATHS := {
+	"provider_fnos":
+	'<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 17V7H16M8 12H14"/>',
 	"provider_emby":
 	'<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M16 7H8V17H16M8 12H14"/>',
 	"provider_jellyfin":

@@ -74,3 +74,16 @@ static func slider_fraction(value: float) -> float:
 
 static func slider_distance(fraction: float) -> float:
 	return distance(snappedf(lerpf(LIMITS.x, LIMITS.y, clampf(fraction, 0, 1)), 0.1))
+
+
+static func mode_row(value: int) -> Dictionary:
+	return {
+		"key": "subtitle_depth_mode",
+		"value": value,
+		"choices":
+		[
+			{"value": 0, "label": "Manual"},
+			{"value": 1, "label": "View centre"},
+			{"value": 2, "label": "Subtitle area"}
+		]
+	}

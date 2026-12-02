@@ -341,6 +341,9 @@
                     <td>Pinch hand</td>
                     <td>
                       <strong>Settings → General → Pinch/menu hand</strong>: Left, Right or Both.
+                      Pinch a corner of the flat screen to resize it. With controls hidden, pinch
+                      with both hands and spread them to resize, or move them together toward or
+                      away from you to adjust distance.
                     </td>
                   </tr>
                 </tbody>
@@ -357,7 +360,7 @@
             </p>
             <h3>Network media</h3>
             <p>
-              Choose <strong>Network media → Add source</strong> and pick SMB, DLNA, Emby, Jellyfin,
+              Choose <strong>Network media → Add source</strong> and pick SMB, DLNA, Emby, Jellyfin, FN Media,
               Plex, Stash or XBVR, then enter the address and sign-in the source needs. Browsing,
               favorites, sidecar subtitles and file operations depend on the source and your account
               permissions.
@@ -373,12 +376,18 @@
                 positions last only for the current session.
               </li>
               <li>
+                Discover FN Media on Wi-Fi or enter its address. A bare hostname or IP uses port
+                8005. For a reverse proxy, enter its full URL. Browse library posters, open a
+                season and choose a subtitle track from the playback bar.
+              </li>
+              <li>
                 For Emby and Jellyfin, choose a directly playable version of a film; each version
                 keeps its own progress and settings.
               </li>
               <li>
-                With playback history on, Emby and Jellyfin receive your playback progress. Turn
-                history off to stop new reports.
+                With playback history on, Immivio sends progress reports to Emby, Jellyfin and FN Media.
+                Turn history off to stop new reports. Progress persistence and cross-device resume
+                on a real fnOS NAS still need verification.
               </li>
             </ul>
           </section>
@@ -439,7 +448,7 @@
               <li>
                 Open Queue to toggle shuffle or repeat. Choose Edit to move or remove entries. Jellyfin movie parts play in disc-number order even with shuffle enabled.
               </li>
-              <li>Bitmap subtitle tracks are not offered.</li>
+              <li>Flat videos support embedded PGS subtitles with size and position controls. In immersive stereo, Subtitle depth can sample the view centre or the subtitle area.</li>
             </ul>
           </section>
           <section id="troubleshooting">

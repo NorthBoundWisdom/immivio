@@ -499,7 +499,14 @@
     "SMB discovery timed out; try again": "共享发现超时，请重试",
     "Match video frame rate": "匹配视频帧率",
     "Fixed refresh rate": "固定刷新率",
-    "Refresh rate limit": "刷新率上限"
+    "Refresh rate limit": "刷新率上限",
+    "Subtitle depth": "字幕深度",
+    "Manual": "手动",
+    "View centre": "视野中心",
+    "Subtitle area": "字幕区域",
+    "Pinch a screen corner to resize": "捏住屏幕角点可缩放",
+    "FN Media": "飞牛影视",
+    "PGS: primary subtitle only": "PGS 仅显示主字幕"
   },
   "zh_Hant": {
     "Network media": "網路媒體",
@@ -1001,7 +1008,14 @@
     "SMB discovery timed out; try again": "共用探索逾時，請重試",
     "Match video frame rate": "符合影片影格率",
     "Fixed refresh rate": "固定更新率",
-    "Refresh rate limit": "更新率上限"
+    "Refresh rate limit": "更新率上限",
+    "Subtitle depth": "字幕深度",
+    "Manual": "手動",
+    "View centre": "視野中心",
+    "Subtitle area": "字幕區域",
+    "Pinch a screen corner to resize": "捏住螢幕角落可縮放",
+    "FN Media": "飛牛影視",
+    "PGS: primary subtitle only": "PGS 僅顯示主字幕"
   },
   "ja": {
     "Network media": "ネットワークメディア",
@@ -1503,6 +1517,13 @@
     "SMB discovery timed out; try again": "共有の検出がタイムアウトしました。再試行してください",
     "Match video frame rate": "動画のフレームレートに合わせる",
     "Fixed refresh rate": "固定リフレッシュレート",
-    "Refresh rate limit": "リフレッシュレート上限"
+    "Refresh rate limit": "リフレッシュレート上限",
+    "Subtitle depth": "字幕の奥行き",
+    "Manual": "手動",
+    "View centre": "視野の中心",
+    "Subtitle area": "字幕の表示位置",
+    "Pinch a screen corner to resize": "画面の角をつまんでサイズを変更",
+    "FN Media": "FN Media",
+    "PGS: primary subtitle only": "PGS は主字幕のみ"
   }
 }

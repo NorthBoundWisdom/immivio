@@ -147,7 +147,7 @@ func prepare_navigation(
 	menu.server_browser.busy = false
 	menu.server_browser.servers = []
 	if populated:
-		for provider in ["emby", "jellyfin", "plex", "xbvr"]:
+		for provider in ["emby", "jellyfin", "plex", "xbvr", "fnos"]:
 			menu.server_browser.servers.append(
 				{"id": "warmup-" + provider, "name": provider.capitalize(), "provider": provider}
 			)

@@ -75,6 +75,8 @@ internal object MpvSourceNative {
     @JvmStatic external fun addSubtitle(handle: Long, path: String, title: String): Long
 
     /** Plain text in a separate UI layer; empty when no newer snapshot is available. */
+    @JvmStatic external fun subtitleBitmap(handle: Long, version: Long): ByteArray
+
     @JvmStatic external fun subtitleStatus(handle: Long, afterSequence: Long): String
 
     @JvmStatic external fun seek(handle: Long, positionMs: Long, exact: Boolean = true): Boolean

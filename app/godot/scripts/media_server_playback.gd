@@ -47,13 +47,8 @@ func poll(video: Node, force: bool = false) -> void:
 		or video.control.in_flight > 0
 	):
 		return
-	var pair: Dictionary = video.media.last_pair
-	if (
-		not pair.get("source_pts_verified", false)
-		or int(pair.get("session_id", 0)) != video.media.session_id
-		or int(pair.get("generation", 0)) != video.media.generation
-		or int(pair.get("pts_us", -1)) < 0
-	):
+	var position_ms: int = video._history_position_ms()
+	if position_ms < 0:
 		return
 	if video.media.state not in ["playing", "paused", "buffering", "ready", "ended"]:
 		return
@@ -64,7 +59,7 @@ func poll(video: Node, force: bool = false) -> void:
 				"action": "state",
 				"token": token,
 				"uri": uri,
-				"position_ms": int(pair.pts_us) / 1000,
+				"position_ms": position_ms,
 				"paused": not video.requested_play or str(details.get("paused", "no")) == "yes",
 				"can_seek": details.get("seekable", "no") == "yes"
 			}

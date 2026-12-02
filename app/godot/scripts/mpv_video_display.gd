@@ -113,6 +113,13 @@ var _focus_parameters: Array = []
 var subtitle_transparency := 0.0:
 	set(value):
 		subtitle_transparency = preload("res://scripts/playback_preferences.gd").transparency(value)
+var subtitle_depth_mode := 0:
+	set(value):
+		subtitle_depth_mode = clampi(value, 0, 2)
+		caption_focus.reset()
+var caption_focus := StereoFocus.new()
+var _caption_sample_direction := Vector3.ZERO
+var _last_caption_probe := false
 var subtitle_follow_view := false
 var subtitle_follow := preload("res://scripts/subtitle_follow.gd").new()
 var _flat_caption_canvas: Node
@@ -125,6 +132,9 @@ var subtitle_below_screen := false
 var subtitle_flat_position := 0.0:
 	set(value):
 		subtitle_flat_position = clampf(value, 0.0, 1.0) if is_finite(value) else 0.0
+var _bitmap_texture: ImageTexture
+var _bitmap_version := 0
+var _bitmap_handle := 0
 var _subtitle_surface: MeshInstance3D
 var _subtitle_material: ShaderMaterial
 var caption: Label3D
@@ -558,6 +568,7 @@ func open_local(
 	_focus_generation += 1
 	_focus_dirty = false
 	autofocus.reset()
+	caption_focus.reset()
 	subtitle_below_screen = (
 		bool(saved_sync.get("subtitle_below_screen", false)) if history_enabled else false
 	)
@@ -714,6 +725,7 @@ func open_local(
 
 
 func _unbind() -> void:
+	_release_bitmap()
 	var previous: Dictionary = _binding.unbind()
 	if platform and not previous.is_empty():
 		if int(previous.get("frozen_frame_id", 0)) > 0:
@@ -728,6 +740,8 @@ func _unbind() -> void:
 
 func close_video() -> void:
 	_record_history(true)
+	server_playback.poll(self, true)
+	server_playback.finish(platform)
 	_focus_probe.cancel()
 	_focus_last_frame.clear()
 	if layer_controller:
@@ -739,8 +753,6 @@ func close_video() -> void:
 	_surface_context.clear()
 	_surface_eof_ms = -1
 	_stereo_detection.cancel()
-	server_playback.poll(self, true)
-	server_playback.finish(platform)
 	if _subtitle_pick > 0 and PlatformMethods.supports(platform, "cancel_local_subtitle_pick"):
 		platform.cancel_local_subtitle_pick(_subtitle_pick)
 	_subtitle_pick = 0
@@ -864,6 +876,7 @@ func _history_position_ms() -> int:
 		int(pair.get("session_id", 0)) != media.session_id
 		or int(pair.get("generation", 0)) != media.generation
 		or not Binding.timing_valid(pair)
+		or int(pair.get("pts_us", -1)) < 0
 	):
 		return -1
 	return clampi(int(float(pair.pts_us) / 1000.0), 0, 2147483647)
@@ -1125,6 +1138,7 @@ func suspend_focus() -> void:
 	_focus_probe.cancel()
 	_focus_last_frame.clear()
 	autofocus.reset()
+	caption_focus.reset()
 
 
 func auto_layout_pending() -> bool:
@@ -1377,7 +1391,9 @@ func _apply_stereo_focus() -> void:
 
 
 func _maybe_focus() -> void:
-	if stereo_focus_mode != 1 or not stereo_focus_active():
+	var picture_probe := stereo_focus_mode == 1 and stereo_focus_active()
+	var caption_probe := caption_depth_active() and caption != null and caption.visible
+	if not picture_probe and not caption_probe:
 		return
 	if (
 		_focus_busy
@@ -1412,7 +1428,12 @@ func _maybe_focus() -> void:
 		)
 		. normalized()
 	)
+	var mode := subtitle_depth_mode
+	var for_caption := caption_probe and (not picture_probe or not _last_caption_probe)
+	if for_caption and mode == 2:
+		direction = -_caption_anchor().z
 	var angles := StereoFocus.gaze(direction)
+	_last_caption_probe = for_caption
 	if not StereoFocus.measurable(angles, geometry, fisheye_fov):
 		return
 	_focus_due_ms = Time.get_ticks_msec() + (1000 if low_end_gpu else StereoFocus.INTERVAL_MS)
@@ -1471,7 +1492,7 @@ func _maybe_focus() -> void:
 	var worker := Thread.new()
 	_focus_thread = worker
 	var result := {}
-	if worker.start(StereoFocus.measure.bind(image), Thread.PRIORITY_LOW) == OK:
+	if worker.start(StereoFocus.measure.bind(image, for_caption), Thread.PRIORITY_LOW) == OK:
 		while worker.is_alive():
 			await get_tree().process_frame
 		result = worker.wait_to_finish()
@@ -1479,7 +1500,8 @@ func _maybe_focus() -> void:
 	_focus_busy = false
 	if (
 		generation != _focus_generation
-		or stereo_focus_mode != 1
+		or (not for_caption and stereo_focus_mode != 1)
+		or (for_caption and (mode != subtitle_depth_mode or not caption_depth_active()))
 		or not requested_play
 		or media.state != "playing"
 		or not panel.visible
@@ -1493,14 +1515,21 @@ func _maybe_focus() -> void:
 		!= [geometry, top_bottom, swap_eyes, stereo_half, fisheye_fov, stereo_horizontal]
 	):
 		return
-	autofocus.observe(
+	if for_caption and mode == 2 and direction.angle_to(-_caption_anchor().z) > deg_to_rad(3):
+		return
+	var observed_ms := Time.get_ticks_msec()
+	var focus := caption_focus if for_caption else autofocus
+	focus.observe(
 		result,
 		ProjectedSubtitles.runtime_ipd(),
 		angles,
 		geometry == Geometry.Geometry.EQUIRECT_360,
 		stereo_horizontal / 100.0,
-		Time.get_ticks_msec()
+		observed_ms,
+		for_caption
 	)
+	if for_caption and focus.last_valid_ms == observed_ms:
+		_caption_sample_direction = direction
 
 
 func hdr_to_sdr_active() -> bool:
@@ -1655,7 +1684,7 @@ func _remember_track(kind: String, id: int) -> void:
 	if kind == "secondary_subtitle" and (not history_enabled or not _remember_file):
 		return
 	var tracks: Array = (
-		subtitle_tracks()
+		subtitle_tracks(kind == "secondary_subtitle")
 		if kind in ["subtitle", "secondary_subtitle"]
 		else media.playback.get("details", {}).get("audio_tracks", [])
 	)
@@ -1688,7 +1717,11 @@ func _restore_track_choices() -> void:
 		var track_kind: String = "subtitle" if kind == "secondary_subtitle" else kind
 		if not details.has(track_kind + "_tracks"):
 			continue
-		var tracks: Array = subtitle_tracks() if track_kind == "subtitle" else details.audio_tracks
+		var tracks: Array = (
+			subtitle_tracks(kind == "secondary_subtitle")
+			if track_kind == "subtitle"
+			else details.audio_tracks
+		)
 		var id: Variant = TrackPreference.resolve(_tracks_pending[kind], tracks)
 		if id == null:
 			continue
@@ -1821,6 +1854,7 @@ func bookmark_action(operation: String, marker_id: String, scope: String) -> Str
 
 
 func _clear_subtitle_text(reset_sequence: bool = false) -> void:
+	_release_bitmap()
 	subtitles.clear(reset_sequence)
 	dual_subtitles.state.clear(reset_sequence)
 
@@ -1836,6 +1870,7 @@ func set_subtitle_track(track_id: int, remember: bool = true) -> bool:
 	if not platform.set_mpv_subtitle(media.session_id, track_id):
 		return false
 	subtitles.select(track_id)
+	_release_bitmap()
 	dual_subtitles.primary_changed()
 	if remember:
 		_remember_track("subtitle", track_id)
@@ -1878,14 +1913,23 @@ func subtitle_encoding_row(secondary: bool = false) -> Dictionary:
 	)
 
 
-func subtitle_tracks() -> Array[Dictionary]:
+func subtitle_tracks(text_only: bool = false) -> Array[Dictionary]:
 	var tracks: Array[Dictionary] = []
 	var details: Dictionary = media.playback.get("details", {})
 	for track in details.get("subtitle_tracks", []):
 		if (
 			track is Dictionary
 			and int(track.get("id", 0)) > 0
-			and SubtitleState.text_codec(str(track.get("codec", "")))
+			and (
+				SubtitleState.text_codec(str(track.get("codec", "")))
+				or (
+					not text_only
+					and geometry == Geometry.Geometry.FLAT
+					and not track.get("external", false)
+					and track.get("codec") == "hdmv_pgs_subtitle"
+					and PlatformMethods.supports(platform, "get_mpv_subtitle_bitmap")
+				)
+			)
 		):
 			tracks.append(track)
 	return tracks
@@ -1914,6 +1958,8 @@ func _poll_subtitles() -> void:
 		and panel.visible
 	)
 	if not ready:
+		subtitles.bitmap.clear()
+		_release_bitmap()
 		dual_subtitles.state.clear()
 		caption.visible = false
 		projected_subtitles.clear(material)
@@ -2013,22 +2059,49 @@ func _place_caption() -> void:
 		return
 	# Anchor in the video's coordinates, like burned-in captions. Head pose never changes it.
 	# Direction/recenter/zoom move captions with the video; roll is excluded by the independent surface.
+	caption.layers = 0  # The live text patch is drawn only by the video's shader.
+	projected_subtitles.update_patch(
+		caption,
+		material,
+		_caption_anchor(),
+		_caption_distance(),
+		ProjectedSubtitles.runtime_ipd(),
+		subtitle_direction == 1,
+		subtitle_size
+	)
+
+
+func _caption_anchor() -> Basis:
 	var anchor_basis := SubtitleDepth.anchor(subtitle_position, subtitle_direction == 1)
 	if subtitle_follow_view:
 		anchor_basis = (
 			Basis.looking_at(subtitle_follow.direction(subtitle_follow.centre), Vector3.UP)
 			* anchor_basis
 		)
-	caption.layers = 0  # The live text patch is drawn only by the video's shader.
-	projected_subtitles.update_patch(
-		caption,
-		material,
-		anchor_basis,
-		subtitle_distance,
-		ProjectedSubtitles.runtime_ipd(),
-		subtitle_direction == 1,
-		subtitle_size
+	return anchor_basis
+
+
+func caption_depth_active() -> bool:
+	return (
+		subtitle_depth_mode != 0
+		and stereo_sbs
+		and viewing_eye == 0
+		and geometry != Geometry.Geometry.FLAT
 	)
+
+
+func _caption_distance() -> float:
+	if not caption_depth_active() or caption_focus.distance <= 0:
+		return subtitle_distance
+	if (
+		subtitle_depth_mode == 2
+		and _caption_sample_direction.angle_to(-_caption_anchor().z) > deg_to_rad(3)
+	):
+		return subtitle_distance
+	var minimum := ProjectedSubtitles.runtime_ipd() / (2 * tan(deg_to_rad(1.2) / 2))
+	var stale_ms := Time.get_ticks_msec() - caption_focus.last_valid_ms - StereoFocus.MAX_AGE_MS
+	var fade := clampf(float(stale_ms) / StereoFocus.CAPTION_FADE_MS, 0.0, 1.0)
+	return 1.0 / lerpf(1.0 / maxf(minimum, caption_focus.distance), 1.0 / subtitle_distance, fade)
 
 
 func seek_relative(delta_ms: int) -> bool:
@@ -2819,6 +2892,63 @@ func output_size() -> Vector2i:
 	return Vector2i(int(media.format.width), int(media.format.height))
 
 
+func _release_bitmap() -> void:
+	if _bitmap_texture:
+		_subtitle_material.set_shader_parameter("bitmap_enabled", false)
+		_subtitle_material.set_shader_parameter("bitmap_texture", null)
+		_bitmap_texture = null
+	_bitmap_handle = 0
+	_bitmap_version = 0
+
+
+func _sync_bitmap_surface() -> bool:
+	var bitmap := subtitles.bitmap
+	if (
+		geometry != Geometry.Geometry.FLAT
+		or bitmap.is_empty()
+		or _waiting_first
+		or not _pending_revision.is_empty()
+		or not panel.visible
+	):
+		_release_bitmap()
+		return false
+	var context := presentation_context()
+	for key in ["mpv_source_handle", "generation", "source_epoch"]:
+		if bitmap.get(key) != context.get(key):
+			_release_bitmap()
+			return false
+	var handle := int(context.get("mpv_source_handle", 0))
+	var version := int(bitmap.version)
+	if not _bitmap_texture or version != _bitmap_version or handle != _bitmap_handle:
+		if handle <= 0 or not PlatformMethods.supports(platform, "get_mpv_subtitle_bitmap"):
+			_release_bitmap()
+			return false
+		var pixels: PackedByteArray = platform.get_mpv_subtitle_bitmap(
+			media.session_id, handle, version
+		)
+		var w := int(bitmap.width)
+		var h := int(bitmap.height)
+		if w <= 0 or h <= 0 or pixels.size() != w * h * 4:
+			_release_bitmap()
+			return false
+		_bitmap_texture = ImageTexture.create_from_image(
+			Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, pixels)
+		)
+		_bitmap_version = version
+		_bitmap_handle = handle
+	var canvas := Vector2(bitmap.canvas_width, bitmap.canvas_height)
+	var extent := Vector2(bitmap.width, bitmap.height) * subtitle_size / canvas
+	var x := (float(bitmap.x) + float(bitmap.width) / 2.0) / canvas.x - extent.x / 2.0
+	var y := (float(bitmap.y) + float(bitmap.height)) / canvas.y - extent.y
+	_subtitle_material.set_shader_parameter(
+		"bitmap_rect", Vector4(x, lerpf(y, 0, subtitle_flat_position), extent.x, extent.y)
+	)
+	_subtitle_material.set_shader_parameter("bitmap_texture", _bitmap_texture)
+	_subtitle_material.set_shader_parameter("bitmap_opacity", 1.0 - subtitle_transparency / 100.0)
+	_subtitle_material.set_shader_parameter("bitmap_enabled", true)
+	return true
+
+
 func _sync_subtitle_surface() -> void:
 	if caption:
 		var faded := false
@@ -2836,10 +2966,12 @@ func _sync_subtitle_surface() -> void:
 			caption.layers = 0 if faded else 1
 	if not _subtitle_surface or not material:
 		return
+	var bitmap := _sync_bitmap_surface()
 	var separate := layer_shown or not is_zero_approx(screen_rotation)
 	material.set_shader_parameter("separate_subtitles", separate)
 	_subtitle_surface.visible = (
-		separate and panel.visible and material.get_shader_parameter("subtitle_enabled") == true
+		panel.visible
+		and (bitmap or (separate and material.get_shader_parameter("subtitle_enabled") == true))
 	)
 	if not _subtitle_surface.visible:
 		return
@@ -2936,6 +3068,8 @@ func layout_snapshot() -> Dictionary:
 			"flat_position": subtitle_flat_position,
 			"rotation_independent": true,
 			"distance_m": subtitle_distance,
+			"depth_mode": subtitle_depth_mode,
+			"shown_distance_m": _caption_distance(),
 			"position": subtitle_position,
 			"direction": subtitle_direction,
 			"runtime_ipd_m": ProjectedSubtitles.runtime_ipd(),
@@ -2960,7 +3094,7 @@ func layout_snapshot() -> Dictionary:
 
 
 func _subtitle_anchor_direction() -> Array:
-	var anchor := SubtitleDepth.anchor(subtitle_position, subtitle_direction == 1) * Vector3.FORWARD
+	var anchor := -_caption_anchor().z
 	return [anchor.x, anchor.y, anchor.z]
 
 
@@ -3017,6 +3151,7 @@ func _process(_delta: float) -> void:
 	):
 		suspend_focus()
 	_retry_surface_fallback()
+	caption_focus.settle(_delta, Time.get_ticks_msec(), StereoFocus.CAPTION_FADE_MS)
 	autofocus.settle(_delta, Time.get_ticks_msec())
 	_apply_stereo_focus()
 	_maybe_focus()

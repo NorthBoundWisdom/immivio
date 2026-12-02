@@ -66,6 +66,51 @@ func _run() -> void:
 	)
 	browser.choose(action)
 	assert(browser.selection.uri == first and browser.selection.start_ms == -1)
+	browser.server.provider = "fnos"
+	var remote := {
+		"id": "movie",
+		"uri": legacy,
+		"title": "Movie",
+		"position_ms": 42000,
+		"server_position": true
+	}
+	browser.home_data = {"resume": [remote]}
+	assert(
+		browser._resume_entries()[0].position_ms == 42000,
+		"FN Media resumes at the server's cross-device progress"
+	)
+	for ms in [42000, 0]:
+		remote.position_ms = ms
+		browser.choose({"scene": remote})
+		platform.answer(platform.next, {"detail": remote})
+		browser.choose(browser.rows().filter(func(row): return row.has("play_scene"))[0])
+		assert(
+			browser.selection.start_ms == ms,
+			"Server progress, including a reset, overrides stale local history"
+		)
+	browser.home_data = {"resume": []}
+	assert(
+		browser._resume_entries().is_empty(),
+		"Clearing the server history does not resurrect a local position"
+	)
+	browser.home_data = {}
+	assert(
+		not browser._resume_entries().is_empty(),
+		"Unavailable server history still allows local resume"
+	)
+	for operation in ["filter", "search"]:
+		browser.query = {
+			"mode": "folders", "parent_id": "season", "parent_type": "Season", "series_id": "series"
+		}
+		if operation == "filter":
+			browser.choose({"category": "genres", "facet": {"id": "Comedy", "name": "Comedy"}})
+		else:
+			browser.keyboard = "search"
+			browser.text = "film"
+			browser.action(Browser.ACTION + 26)
+		for field in ["mode", "parent_id", "parent_type", "series_id"]:
+			assert(not browser.query.has(field), "Leaving a season clears its navigation context")
+	browser.server.provider = "emby"
 	# A removed version renders its actual source-unavailable status through I18n.t.
 	menu.section = Menu.Section.MEDIA_SERVER
 	menu.visible = true

@@ -87,7 +87,7 @@ func _run() -> void:
 		"reader back returns to global license list"
 	)
 	panel.open("server")
-	check(menu.rows.size() == 6, "server chooser includes discovery and five types")
+	check(menu.rows.size() == 7, "server chooser includes discovery and six types")
 	panel.choose(menu.rows[1])
 	check(
 		panel.fields.has("base") and panel.fields.has("password"),

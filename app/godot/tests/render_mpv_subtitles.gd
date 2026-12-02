@@ -8,6 +8,15 @@ class Host:
 	extends RefCounted
 	var sequence := 0
 	var track := 9
+	var bitmap := {}
+	var uploads := 0
+
+	func get_mpv_subtitle_bitmap(_id: int, _handle: int, _version: int) -> PackedByteArray:
+		uploads += 1
+		var image := Image.create(32, 8, false, Image.FORMAT_RGBA8)
+		image.fill(Color.RED)
+		return image.get_data()
+
 	var cue_text := "中文字幕 😀\nSecond line"
 
 	func get_mpv_subtitles(_id: int, after: int) -> String:
@@ -27,6 +36,7 @@ class Host:
 				"start_seconds": "1",
 				"end_seconds": "3",
 				"position_seconds": "2",
+				"bitmap": bitmap,
 				"text": cue_text
 			}
 		)
@@ -110,6 +120,64 @@ func _run() -> void:
 				+ str(visible_pixels)
 			)
 		)
+	# Exercise the separate surface used by both ordinary frames and layer playback.
+	video.platform.bitmap = {
+		"visible": true,
+		"version": 1,
+		"x": 64,
+		"y": 60,
+		"width": 32,
+		"height": 8,
+		"canvas_width": 160,
+		"canvas_height": 90
+	}
+	video.subtitles.select(9)
+	video.platform.track = 9
+	video._subtitle_poll_ms = 0
+	video._poll_subtitles()
+	for i in 2:
+		await RenderingServer.frame_post_draw
+	var first := bitmap_bounds(viewport.get_texture().get_image())
+	video.subtitle_size = 1.5
+	video.subtitle_flat_position = 0.4
+	video._poll_subtitles()
+	for i in 2:
+		await RenderingServer.frame_post_draw
+	var moved := bitmap_bounds(viewport.get_texture().get_image())
+	if (
+		first.size.x < 10
+		or moved.size.x <= first.size.x
+		or moved.position.y >= first.position.y
+		or video.platform.uploads != 1
+	):
+		failures.append(
+			"PGS must render, enlarge and move upward using one upload: %s / %s" % [first, moved]
+		)
+	for version in [2, 3]:
+		video.platform.bitmap.version = version
+		video._subtitle_poll_ms = 0
+		video._poll_subtitles()
+		if video.platform.uploads != version:
+			failures.append("Consecutive changed cues must upload once each")
+		video._subtitle_poll_ms = 0
+		video._poll_subtitles()
+		if video.platform.uploads != version:
+			failures.append("Identical cue must retain the GPU texture")
+	video.panel.visible = false
+	video._poll_subtitles()
+	if video._bitmap_texture != null or video._bitmap_handle != 0 or video._bitmap_version != 0:
+		failures.append("Hidden playback must release bitmap resources immediately")
+	video.panel.visible = true
+	video._subtitle_poll_ms = 0
+	video._poll_subtitles()
+	video.set_subtitle_track(0)
+	video._poll_subtitles()
+	await RenderingServer.frame_post_draw
+	if bitmap_bounds(viewport.get_texture().get_image()).has_area():
+		failures.append("Disabling the track must clear its bitmap")
+	video.platform.bitmap = {}
+	video.subtitle_size = 1
+	video.subtitle_flat_position = 0
 	# Flat subtitles share the screen's depth; VR preferences must not move them.
 	var anchor := video.panel.global_transform * Vector3(0, -video._flat.size.y * 0.5 + 0.06, 0.01)
 	for distance in [0.5, 1.0, 2.0, 5.0, 10.0]:
@@ -174,3 +242,16 @@ func _run() -> void:
 		push_error(failure)
 	print("MPV subtitle desktop rendering: ", report.state)
 	quit(0 if failures.is_empty() else 1)
+
+
+func bitmap_bounds(image: Image) -> Rect2i:
+	var bounds := Rect2i()
+	for y in image.get_height():
+		for x in image.get_width():
+			var pixel := image.get_pixel(x, y)
+			if pixel.r > 0.8 and pixel.g < 0.2 and pixel.b < 0.2:
+				if not bounds.has_area():
+					bounds = Rect2i(x, y, 1, 1)
+				else:
+					bounds = bounds.expand(Vector2i(x, y))
+	return bounds

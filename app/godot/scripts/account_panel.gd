@@ -5,7 +5,7 @@ const Methods := preload("res://scripts/platform_methods.gd")
 const BASE := 2000
 const FIELD := 2100
 const KEY := 2200
-const PROVIDERS := ["emby", "jellyfin", "plex", "stash", "xbvr"]
+const PROVIDERS := ["emby", "jellyfin", "plex", "stash", "xbvr", "fnos"]
 var menu: Node
 var view := ""
 var kind := ""
@@ -112,6 +112,8 @@ func start(
 
 
 func provider_name(value: String) -> String:
+	if value == "fnos":
+		return I18n.t("FN Media")
 	return (
 		{"emby": "Emby", "jellyfin": "Jellyfin", "stash": "Stash", "xbvr": "XBVR", "plex": "Plex"}
 		. get(value, value)

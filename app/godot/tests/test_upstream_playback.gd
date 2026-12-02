@@ -42,6 +42,7 @@ func run() -> void:
 	await process_frame
 	main.test_setting_changed("seek_step", 30)
 	main.test_setting_changed("subtitle_follow_view", true)
+	main.test_setting_changed("subtitle_depth_mode", 2)
 	main.test_setting_changed("subtitle_transparency", 35)
 	var backend := SpeedHost.new()
 	main.video.platform = backend
@@ -65,7 +66,11 @@ func run() -> void:
 		"Playback preferences survive restart"
 	)
 	check(
-		main.video.subtitle_follow_view and main.video.subtitle_transparency == 35,
+		(
+			main.video.subtitle_follow_view
+			and main.video.subtitle_transparency == 35
+			and main.video.subtitle_depth_mode == 2
+		),
 		"Subtitle preferences survive restart"
 	)
 	var viewport := main.get_viewport()
@@ -105,6 +110,38 @@ func run() -> void:
 			var b: float = texture[y * 96 + mini(x + 8, 95)]
 			image.set_pixel(x, y, Color(a, a, a))
 			image.set_pixel(x + 96, y, Color(b, b, b))
+	var local := Focus.measure(image, true)
+	check(
+		local.valid and absf(local.degrees - 8 * 29.0 / 96) < 0.01,
+		"Caption blocks recover local disparity"
+	)
+	check(not Focus.measure(black, true).valid, "Textureless caption strip yields no usable depth")
+	main.video.geometry = 1
+	main.video.stereo_sbs = true
+	main.video._caption_sample_direction = -main.video._caption_anchor().z
+	main.video.caption_focus.distance = 0.4
+	main.video.caption_focus.last_valid_ms = Time.get_ticks_msec()
+	check(main.video._caption_distance() > 3.0, "Automatic captions clamp excessive parallax")
+	main.video.subtitle_position = 40
+	check(
+		main.video._caption_distance() == main.video.subtitle_distance,
+		"Moving the subtitle drops evidence from its previous anchor"
+	)
+	var cut := Focus.new()
+	var near := {"valid": true, "degrees": 1.0, "luma": PackedFloat32Array([0.1, 0.2])}
+	var far := {"valid": true, "degrees": 0.3, "luma": PackedFloat32Array([0.8, 0.9])}
+	cut.observe(near, 0.063, Vector2.ZERO, false, 0, 100, true)
+	var previous := cut.inverse
+	cut.observe({"valid": false}, 0.063, Vector2.ZERO, false, 0, 500, true)
+	check(
+		cut.inverse == previous and cut.report.has("luma"),
+		"Missing samples retain depth and the last luminance reference"
+	)
+	cut.observe(far, 0.063, Vector2.ZERO, false, 0, 600, true)
+	cut.observe(far, 0.063, Vector2.ZERO, false, 0, 800, true)
+	check(cut.inverse == previous, "A cut holds caption disparity through the transient")
+	cut.observe(far, 0.063, Vector2.ZERO, false, 0, 1100, true)
+	check(cut.inverse < previous, "A stable post-cut measurement replaces the previous scene")
 	var measured := Focus.measure(image)
 	check(
 		measured.valid and absf(measured.degrees - 8 * 29.0 / 96) < 0.01,

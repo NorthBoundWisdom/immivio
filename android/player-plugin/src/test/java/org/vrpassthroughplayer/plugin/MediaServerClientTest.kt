@@ -320,6 +320,31 @@ class MediaServerClientTest {
     }
 
     @Test
+    fun inconsistentProbeAndSeekEachRecoverOnce() {
+        val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+        Fixture { _, headers, _ ->
+            requests.add(headers.getValue("range"))
+            when (requests.size) {
+                2 -> Reply(206, "Content-Range: bytes 0-2/3\r\n", byteArrayOf(4, 5, 6))
+                4 -> Reply(206, "Content-Range: bytes 2-2/3\r\n", byteArrayOf(6))
+                else -> Reply(206, "Content-Range: bytes 1-1/3\r\n", byteArrayOf(5))
+            }
+        }
+            .use { fixture ->
+                val account = MediaServerAccount("id", "test", fixture.url, "")
+                HttpRangeStreamSource(account) { MediaStreamLink(URI(fixture.url), "id") }
+                    .use { source ->
+                        source.open().use { reader ->
+                            val buffer = ByteArray(1)
+                            assertEquals(1, reader.read(2, buffer, 1))
+                            assertArrayEquals(byteArrayOf(6), buffer)
+                        }
+                    }
+            }
+        assertEquals(listOf("bytes=0-0", "bytes=0-1023", "bytes=2-", "bytes=2-"), requests)
+    }
+
+    @Test
     fun ignoresRangeAndInvalidContentFailBeforePublication() {
         for ((status, headers) in
             listOf(

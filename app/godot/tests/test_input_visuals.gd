@@ -107,6 +107,28 @@ func _run() -> void:
 		"Lost focus hides both input sources"
 	)
 	trackers[1].has_tracking_data = false
+	# A runtime can retain the emulated grip after the optical joints disappear.
+	for profile in Visuals.HandInput.HAND_PROFILES:
+		controllers[1].set_tracker_profile(profile)
+		visuals.update_visibility(true)
+		check(
+			not visuals.hands.right_hand.controller_gate.visible,
+			"Hand profile with a valid grip and missing joints hides the controller: " + profile
+		)
+	controllers[1].set_tracker_profile(Visuals.HandInput.SIMPLE_PROFILE)
+	visuals.update_visibility(true)
+	check(
+		visuals.hands.right_hand.controller_gate.visible,
+		"Switching to a simple controller with a tracked grip restores its model"
+	)
+	controllers[1].set_pose(
+		"grip", Transform3D.IDENTITY, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_LOW
+	)
+	visuals.update_visibility(true)
+	check(
+		not visuals.hands.right_hand.controller_gate.visible,
+		"An inferred grip cannot place a controller model"
+	)
 	controllers[1].invalidate_pose("grip")
 	visuals.update_visibility(true)
 	check(
@@ -281,6 +303,57 @@ func playback_checks() -> void:
 	check(
 		not app.input_visuals.hands.left_hand.controller_gate.visible,
 		"Hiding resumes after controls close"
+	)
+	var hands := {
+		"left_hand": {"source": "hand", "pressed": true, "down": true},
+		"right_hand": {"source": "hand", "pressed": true, "down": true}
+	}
+	var baseline: float = app.video.screen_scale
+	var distance: float = app.video.panel.global_position.distance_to(app.eye())
+	var away: Vector3 = (app.video.panel.global_position - app.eye()).normalized()
+	for side in hands:
+		app.hand_pointers[side].ray = [Vector3(0, 1, -0.5), Vector3.FORWARD]
+	app._dispatch_hand_input(hands)
+	check(
+		app.grab.is_empty() and app.trigger_taps.is_empty(),
+		"Two close pinches never begin a single-hand grab"
+	)
+	for side in hands:
+		hands[side].down = false
+		hands[side].pressed = false
+		hands[side].released = true
+	app._dispatch_hand_input(hands)
+	check(
+		not app.player_menu.visible,
+		"Releasing rejected close pinches does not open playback controls"
+	)
+	for side in hands:
+		hands[side] = {"source": "hand", "pressed": true, "down": true}
+	for side in hands:
+		var x := 0.12 if side == "right_hand" else -0.12
+		app.hand_pointers[side].ray = [Vector3(x, 1, -0.5), Vector3.FORWARD]
+	app._dispatch_hand_input(hands)
+	for side in hands:
+		hands[side].pressed = false
+		app.hand_pointers[side].ray[0].x *= 1.5
+		app.hand_pointers[side].ray[0] += away * 0.15
+	app._dispatch_hand_input(hands)
+	check(
+		is_equal_approx(app.video.screen_scale, baseline * 1.5),
+		"Spreading two pinches scales from the original span"
+	)
+	check(
+		is_equal_approx(app.video.screen_distance, distance + 0.15),
+		"Moving both pinches away pushes the flat screen"
+	)
+	hands.left_hand.down = false
+	hands.left_hand.released = true
+	app._dispatch_hand_input(hands)
+	app.hand_pointers.right_hand.ray[0].x += 1
+	app._dispatch_hand_input(hands)
+	check(
+		is_equal_approx(app.video.screen_scale, baseline * 1.5) and not app.player_menu.visible,
+		"Losing a pinch freezes edits without opening controls"
 	)
 	app.video.local_uri = ""
 	app.test_update_hand_input(10.0)

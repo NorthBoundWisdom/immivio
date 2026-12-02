@@ -127,13 +127,13 @@ internal class MediaServerDiscovery(
         return null
     }
 
-    fun identify(address: String): Found? {
-        val info = request(address, "/System/Info/Public") ?: return null
+    private fun mediaBrowser(address: String, info: Response): Found? {
         val data = runCatching { JSONObject(info.text) }.getOrNull()
         if (data != null && data.has("Id") && data.has("Version")) {
             val product = data.optString("ProductName")
             val provider =
                 when {
+                    isFnOs(data) -> "fnos"
                     product.contains("Jellyfin", true) -> "jellyfin"
                     product.contains(
                         "Emby",
@@ -145,6 +145,14 @@ internal class MediaServerDiscovery(
                     else -> ""
                 }
             return Found(address, provider, data.optString("ServerName").take(80))
+        }
+        return null
+    }
+
+    fun identify(address: String): Found? {
+        val info = request(address, "/System/Info/Public") ?: return null
+        mediaBrowser(address, info)?.let {
+            return it
         }
         identifyPlex(address)?.let {
             return it
@@ -236,12 +244,21 @@ internal class MediaServerDiscovery(
                 }
             }
         )
-        for (port in listOf(32400, 8096, 9999)) for (host in subnet.hosts()) tasks.add(
+        for (host in subnet.hosts()) for (port in listOf(8005, 32400, 8096, 9999)) tasks.add(
             Callable {
-                if (!closed)
-                    (if (port == 32400) identifyPlex("http://$host:$port")
-                        else identify("http://$host:$port"))
-                        ?.let(::publish)
+                val base = "http://$host:$port"
+                if (!closed) {
+                    val server =
+                        when (port) {
+                            8005 ->
+                                request(base, "/System/Info/Public")
+                                    ?.let { mediaBrowser(base, it) }
+                                    ?.takeIf { it.provider == "fnos" }
+                            32400 -> identifyPlex(base)
+                            else -> identify(base)
+                        }
+                    server?.let(::publish)
+                }
             }
         )
         try {
@@ -263,6 +280,10 @@ internal class MediaServerDiscovery(
     }
 
     companion object {
+        fun isFnOs(info: JSONObject) =
+            info.optString("OperatingSystem").equals("fnOS", true) &&
+                info.optString("ProductName").contains("Jellyfin", true)
+
         fun advertised(raw: String, sender: String, subnet: Subnet): String? = runCatching {
             val uri = URI(raw)
             // Numeric, on-link, originating host only. Never probe an arbitrary advertised URL.
