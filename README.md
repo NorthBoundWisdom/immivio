@@ -16,7 +16,7 @@
   <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-Immivio is a free, open-source VR video player for PICO and Meta Quest. Watch regular, 3D stereo, 180° and 360° videos from local files, home shared folders or compatible media servers, on a virtual screen or in an immersive view. Adjust screen size, position and curvature for seated or reclined viewing. Bilingual text subtitles, playback queues and per-video progress and settings let you pick up where you left off. No purchase or subscription is required.
+Immivio is a free, open-source VR video player for PICO and Meta Quest. Play flat, 3D stereo, 180°, and 360° videos from local storage, USB drives, or home media servers—no account, ads, or subscription required.
 
 ## Screenshots
 
@@ -33,127 +33,45 @@ Immivio is a free, open-source VR video player for PICO and Meta Quest. Watch re
 
 </details>
 
-*Captures of Immivio 1.0.2 on an Android 16 ARM64 emulator through the 2D diagnostic entry. The playback image shows an immersive VR180 side-by-side sample. The media source and settings images use the Starry night background. For capture and crop details, see [capture.json](website/assets/screenshots/capture.json).*
+*Captured from Immivio 1.0.2 on an Android 16 ARM64 emulator ([capture.json](website/assets/screenshots/capture.json)).*
 
-## Features
+## Highlights
 
-**Formats and projections**
-- Flat, VR180, VR360 and fisheye projections.
-- Side-by-side and top-bottom stereo, including half-width and half-height layouts.
-- Immivio plays stereo and spatial content that already exists. It does not convert 2D video to 3D.
+- **Formats & projections** — Flat, VR180, VR360, and fisheye with mono, SBS, and top-bottom stereo (full or half). Automatic stereo-packing detection and optional HDR-to-SDR. Plays existing stereo content only (no 2D-to-3D conversion).
+- **Local & LAN library** — Local files, USB drives, STRM shortcuts, Android Open/Share, SMB, DLNA, Plex, Emby, Jellyfin, FN Media (fnOS), Stash, and XBVR.
+- **Subtitles** — SRT, ASS, SSA, and VTT with automatic encoding detection and bilingual primary/secondary tracks; embedded PGS bitmap subtitles on flat screens; adjustable depth, transparency, and view-follow in immersive modes.
+- **Viewing & controls** — Starry sky, panoramas, dark room, or passthrough; reclining mode, head-follow, curved screen presets, two-hand pinch resize, refresh-rate matching, color grading, stereo focus/alignment, and native compositor layers.
+- **Privacy & languages** — No account needed; optional playback history and per-video memory; on-device crash logs; manual update checks only. Available in English, 简体中文, 繁體中文, and 日本語.
 
-**Your video library**
-- **Local files**, including USB drives mounted by the system. Supports STRM shortcuts and opening videos from Android's Open/Share menu.
-- **Network media**, a single place for SMB shared folders, DLNA libraries, and Plex, Emby, Jellyfin, Stash and XBVR servers. What you can do depends on the source and your account permissions.
-- Jellyfin movie details let you choose and resume individual discs. Playback continues in part-number order.
-- File lists show only videos and folders, with list/icon views and remembered folder positions. During playback, Browse opens a compact video switcher above the controls. Close the video to return to the full library and Settings.
-- Visible local videos can receive preview thumbnails before their first playback. Previews are generated one at a time while browsing, use the existing cache, and leave the video icon when Android cannot decode them.
+For detailed usage, controls, and troubleshooting, see the [User guide](https://northboundwisdom.github.io/immivio/guide/) ([使用指南](https://northboundwisdom.github.io/immivio/zh/guide/)).
 
-**Comfortable viewing**
-- Start with a starry sky, or choose Sunset/Beach panoramas, cloud scenery, a dark background or passthrough. Adjust scenery direction and brightness.
-- Move the picture and windows anywhere. Flat screens range from 0.1–50 m and 5–3000% size, with adjustable curvature and TV/cinema presets.
-- Reclining mode and head-follow are available as separate settings, and the window height can be adjusted.
-- Choose a fixed headset refresh rate (72 Hz by default) or enable video frame-rate matching. The FPS overlay shows the refresh rate reported by the headset.
+## Download & install
 
-**Playback and subtitles**
-- Automatically recognizes SBS/top-bottom video from naming, container metadata and matching eye images. Uncertain content stays in its current mode; saved manual choices take priority. Use **Video mode → Auto detect** to recheck a previously saved format. Image matching identifies stereo packing, while VR projection and lens angle still follow file markers or your settings.
-- One compact control bar with popups for subtitles, speed, color, audio/subtitle timing, stereo alignment and the queue.
-- Compatible video can use native compositor layers when the headset runtime supports them.
-- Choose sequential or shuffled playback in the **Queue** menu. **Repeat queue** supports single-video repeat. With repeat off, playback returns to the library after the last video.
-- SRT, ASS, SSA and VTT text subtitles, with automatic encoding detection and bilingual primary/secondary tracks. Captions can sit below a flat screen. Bitmap subtitles are not supported.
-- Color grading presets: Original, Warm, Cool and Custom. Every slider has its own reset button.
-- Track choices, stereo alignment, immersive adjustments and progress are remembered for each video.
-- Playback speed is remembered across videos and restarts. Settings → Playback offers a shared seek step for either thumbstick and the desktop arrow keys.
-- Text subtitles have adjustable transparency. Immersive captions can optionally follow the view with a dead zone for small head movements; both language tracks move together.
-- Native immersive stereo offers Off/Auto/Manual focus in the IPD popup. Auto uses bounded image matching and falls back when evidence expires; this does not generate 3D from a mono video.
-- HDR to SDR is an optional global switch in Playback settings and the color popup. It starts off to preserve the established color path; the existing Profile 5 path stays independent. Headset color accuracy remains to be verified.
-
-**Privacy and updates**
-- No account is needed. Playback history and per-video memory can be turned off. Use multi-select in **Recent** to remove selected playback records while keeping the original videos.
-- Crash logs stay on the device until you choose to save one to Downloads.
-- Immivio checks GitHub only when you click **Settings → About → Check for updates**. When a new version is available, you can open its release page in the browser. The app never downloads or installs an APK by itself.
-
-**Languages:** English, Simplified Chinese, Traditional Chinese and Japanese.
-
-## Download and install
-
-Download published APKs from [Releases](https://github.com/NorthBoundWisdom/immivio/releases). Development builds are attached to successful [Android workflow runs](https://github.com/NorthBoundWisdom/immivio/actions/workflows/android-release.yml) under **Artifacts**. Downloading them requires a GitHub sign-in.
-
-Pick the APK for your headset:
+Download APKs from [Releases](https://github.com/NorthBoundWisdom/immivio/releases) (or development builds from [Android workflow runs](https://github.com/NorthBoundWisdom/immivio/actions/workflows/android-release.yml) → **Artifacts**, requires GitHub sign-in):
 
 | Headset | APK |
 | --- | --- |
 | Meta Quest | `Immivio-QUEST-<version>-web-<build>-<date>.apk` |
 | PICO | `Immivio-PICO-<version>-web-<build>-<date>.apk` |
-| Other Android OpenXR runtimes (experimental) | `Immivio-OpenXR-<version>-web-<build>-<date>.apk` |
+| Other Android OpenXR (experimental) | `Immivio-OpenXR-<version>-web-<build>-<date>.apk` |
 
-`<build>` is `release` or `debug`.
+1. Enable developer mode on your headset, connect via USB, and allow USB debugging.
+2. Sideload the matching APK (source archives are not installable apps).
+3. Launch **Immivio** from your app library (on PICO: **Library → Unknown sources**).
 
-1. Turn on developer mode on the headset, connect it over USB and allow USB debugging.
-2. Install the APK with any sideloading tool. Source ZIP/TAR archives are not apps.
-3. Open **Immivio** from the headset's app library. On PICO, look under **Library → Unknown sources**.
+Supports Quest 2, PICO Neo3, and newer. Updating in place requires the same application ID (`com.northboundwisdom.immivio`) and signing key. Note that MV-HEVC and Dolby Vision have not been validated yet.
 
-Supported headsets include Quest 2 and PICO Neo3 and newer. Performance depends on the headset, codec, bitrate and resolution.
+## Development & feedback
 
-## Getting started
+- **Docs**: [Build from source](docs/BUILD.md) · [Architecture](docs/ARCHITECTURE.md) · [Testing](docs/TESTING.md) · [Device acceptance](docs/ACCEPTANCE.md) · [Contributing](CONTRIBUTING.md)
+- **Bug reports & feature requests**: Open an [Issue](https://github.com/NorthBoundWisdom/immivio/issues) with your headset, app version, media format, and repro steps (no credentials or private media).
 
-1. Open **Local files** or **Network media** and grant access only to the folders or servers you want to use.
-2. Choose a video, then set the projection and stereo layout to match the file:
+## Origin & license
 
-| Source | Setting |
-| --- | --- |
-| Ordinary video | Flat + mono |
-| Side-by-side / top-bottom 3D | Flat + SBS / TB |
-| VR180 SBS fisheye | Fisheye + SBS |
-| 360° equirectangular | 360° + the source's mono/SBS/TB layout |
+Immivio continues from [zerochocobo/Thru3D-Media-Player](https://github.com/zerochocobo/Thru3D-Media-Player) (shared history up to 0.6.0) and has been developed independently by NorthBoundWisdom since then.
 
-If the picture looks split, distorted or inverted, check the projection first, then the stereo layout, then swap eyes.
-
-## Controls
-
-| Action | How |
-| --- | --- |
-| Show or hide playback controls | Left Menu button, or tap the picture with the trigger. The left-palm gesture also works. |
-| Select | Point the controller ray and press the trigger. Hand pointing and pinching are also supported. |
-| Move the picture or a window | Hold grip. Use the same hand's thumbstick to change distance where supported. |
-| Scroll a list | Thumbstick, while the list is open |
-| Seek | Drag the timeline, or push the thumbstick left/right when no list or slider is active |
-| Adjust immersive video | Left grip + stick to move it. Right grip + stick to zoom or adjust horizontal stereo alignment. |
-| Recenter | Long-press the headset's Home button |
-| Volume | The headset's system volume controls |
-| Return to the library | **Close video** |
-| Reclined viewing | **Settings → Display → Reclining mode** (Follow is a separate setting) |
-| Pinch hand | **Settings → General → Pinch/menu hand** |
-| Volume button controls | **Settings → General → Volume button controls** (off by default). Aim with your head, press **Volume +** to select or show playback controls, and press **Volume −** to go back. While enabled in VR, these buttons navigate instead of changing the system volume. |
-
-For sources, subtitles, timing and queues, see the [user guide](https://northboundwisdom.github.io/immivio/guide/).
-
-## FAQ
-
-**Will a new APK update my current installation?**
-Only if both the application ID and the signing key match. Since 0.9.4 the ID has been `com.northboundwisdom.immivio`, which installs alongside the old Thru3D player (`com.wapok.thru3d`) without migrating its data. Builds from other distributors, and some CI builds, use different keys and cannot update each other.
-
-**Will every 8K video play smoothly?**
-Not necessarily. Codec, bitrate, projection and headset hardware all matter, and the screenshots above are not a performance benchmark.
-
-**Are MV-HEVC or Dolby Vision supported?**
-Neither has been validated yet. Ordinary packed SBS/TB stereo is supported. See [playback libraries and formats](docs/BUILD.md#playback-libraries-and-formats).
-
-**Where do I report a problem?**
-Open an issue in [Issues](https://github.com/NorthBoundWisdom/immivio/issues) with your headset, Immivio version, media format and the steps to reproduce it. Don't include credentials or private media.
-
-## Development
-
-- [Build from source](docs/BUILD.md): environment, build commands, APK packaging and signing
-- [Architecture](docs/ARCHITECTURE.md) · [Testing](docs/TESTING.md) · [Device acceptance](docs/ACCEPTANCE.md)
-- [Contributing](CONTRIBUTING.md)
-
-## Origin and license
-
-Immivio continues from [zerochocobo/Thru3D-Media-Player](https://github.com/zerochocobo/Thru3D-Media-Player). The last version the two projects share is 0.6.0. Since then NorthBoundWisdom has developed and released Immivio independently. The original history, attribution and license are preserved.
-
-The project source is licensed under [GPL-3.0-only](LICENSE). Third-party components keep their own licenses; see [licensing details](docs/LICENSING.md), which also lists code adapted from upstream forks. Third-party media services follow their own terms and may charge fees.
+Licensed under [GPL-3.0-only](LICENSE). Third-party notices and upstream attributions are listed in [docs/LICENSING.md](docs/LICENSING.md).
 
 ## More from NorthBoundWisdom
 
-- [**SonaFolio**](https://northboundwisdom.github.io/sonafolio/): turns podcasts and media into transcripts and a local knowledge library.
+- [**SonaFolio**](https://northboundwisdom.github.io/sonafolio/) — Turns podcasts and media into transcripts and a local knowledge library.

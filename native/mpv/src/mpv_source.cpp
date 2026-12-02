@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <dlfcn.h>
 #include <immivio/mpv/json_quote.h>
+#include <immivio/mpv/pgs_bitmap.h>
 #include <immivio/mpv/source_limits.h>
 #include <immivio/mpv/subtitle_snapshot.h>
 #include <immivio/mpv/subtitle_selection.h>
@@ -265,6 +266,13 @@ struct Source final {
   std::string pending_subtitle_path, pending_subtitle_title;
   uint64_t pending_subtitle_command = 0, imported_subtitle_command = 0;
   std::string subtitle_import_error;
+  quest::PgsImage pgs_image; // control thread only
+  uint64_t pgs_version = 0, pgs_epoch = 0, pgs_command = 0;
+  int pgs_track = 0;
+  int pgs_change_id = 0; // control thread only
+  bool pgs_copy_failed = false;
+  std::vector<uint8_t> published_pgs_pixels; // status_mutex
+  uint64_t published_pgs_version = 0;
   std::string subtitle_snapshot;            // status_mutex
   uint64_t published_subtitle_sequence = 0; // status_mutex
   int64_t published_subtitle_ns = 0;        // status_mutex
@@ -344,6 +352,58 @@ struct Source final {
     if (!failure.empty())
       error = std::move(failure);
   }
+  void clear_pgs() {
+    if (pgs_image.width > 0) {
+      pgs_image = {};
+      ++pgs_version;
+    }
+    pgs_track = 0;
+    pgs_change_id = 0;
+  }
+  static void pgs_callback(void *opaque, const quest_mpv_pgs_frame *frame) noexcept {
+    auto *source = static_cast<Source *>(opaque);
+    try {
+      const bool changed = source->pgs_change_id != frame->changed || frame->changed == 0 ||
+                           source->pgs_image.width == 0 || source->pgs_track != frame->track_id ||
+                           source->pgs_epoch != source->last_epoch.load() ||
+                           source->pgs_command != source->subtitle_command_applied ||
+                           source->pgs_image.canvas_width != frame->canvas_width ||
+                           source->pgs_image.canvas_height != frame->canvas_height;
+      if (frame->num_parts == 0)
+        source->clear_pgs();
+      else if (changed) {
+        source->pgs_image = quest::compose_pgs(*frame);
+        source->pgs_change_id = frame->changed;
+        ++source->pgs_version;
+      }
+      source->pgs_track = frame->track_id;
+      source->pgs_epoch = source->last_epoch.load();
+      source->pgs_command = source->subtitle_command_applied;
+    } catch (...) {
+      source->clear_pgs();
+      source->pgs_copy_failed = true;
+    }
+  }
+  void update_pgs(mpv_handle *core, bool valid) {
+    double pts = 0;
+    const auto packed = dimensions.load();
+    const auto codec = property(core, "current-tracks/sub/codec");
+    if (!valid || !packed || codec != "hdmv_pgs_subtitle" ||
+        mpv_get_property(core, "time-pos", MPV_FORMAT_DOUBLE, &pts) < 0 || !std::isfinite(pts) ||
+        pts < 0) {
+      clear_pgs();
+      return;
+    }
+    const int width = static_cast<int>(packed >> 32),
+              height = static_cast<int>(packed & 0xffffffffu);
+    const double scale = std::min({1.0, 1920.0 / width, 1920.0 / height});
+    const int cw = std::max(1, static_cast<int>(std::lround(width * scale)));
+    const int ch = std::max(1, static_cast<int>(std::lround(height * scale)));
+    pgs_copy_failed = false;
+    if (mpv_quest_get_pgs(core, cw, ch, pts, pgs_callback, this) < 0 || pgs_copy_failed)
+      clear_pgs();
+  }
+
   void snapshot(mpv_handle *core) {
 
     // All property reads happen before taking the status lock.
@@ -460,8 +520,17 @@ struct Source final {
         subtitle_timeline_valid ? property(core, "secondary-sub-text") : "",
         seconds_property(core, "secondary-sub-start"), seconds_property(core, "secondary-sub-end"),
         subtitle_timeline_valid);
+    update_pgs(core, subtitle_timeline_valid);
+    const auto bitmap_json = "{\"version\":" + std::to_string(pgs_version) +
+                             ",\"visible\":" + (pgs_image.width > 0 ? "true" : "false") +
+                             ",\"x\":" + std::to_string(pgs_image.x) +
+                             ",\"y\":" + std::to_string(pgs_image.y) +
+                             ",\"width\":" + std::to_string(pgs_image.width) +
+                             ",\"height\":" + std::to_string(pgs_image.height) +
+                             ",\"canvas_width\":" + std::to_string(pgs_image.canvas_width) +
+                             ",\"canvas_height\":" + std::to_string(pgs_image.canvas_height) + "}";
     subtitle_json.pop_back();
-    subtitle_json += ",\"secondary\":" + secondary_json +
+    subtitle_json += ",\"bitmap\":" + bitmap_json + ",\"secondary\":" + secondary_json +
                      ",\"position_seconds\":" + quote(seconds_property(core, "time-pos")) +
                      ",\"source_epoch\":" + std::to_string(last_epoch.load()) +
                      ",\"timeline_valid\":" + (subtitle_timeline_valid ? "true" : "false") +
@@ -508,8 +577,27 @@ struct Source final {
         ",\"clock_observation_scope\":\"MPV_audio_pts_including_AO_delay;_not_"
         "same_render_source_ticket_or_Godot_presentation\",\"eof_reached\":" +
         quote(eof) + "}";
+    // The snapshot writer owns pgs_version. JNI only reads the published version.
+    const bool publish_bitmap = published_pgs_version != pgs_version;
+    std::vector<uint8_t> pixels;
+    if (publish_bitmap) {
+      pixels = std::move(pgs_image.rgba);
+      // Godot converts source_color to linear on upload. Unpremultiply in the
+      // authored color space first to preserve antialiased colored edges.
+      for (size_t i = 0; i < pixels.size(); i += 4) {
+        const auto alpha = pixels[i + 3];
+        if (alpha == 0 || alpha == 255)
+          continue;
+        for (size_t c = i; c < i + 3; ++c)
+          pixels[c] = static_cast<uint8_t>(std::min(255, (pixels[c] * 255 + alpha / 2) / alpha));
+      }
+    }
     std::lock_guard<std::mutex> lock(status_mutex);
     details = json;
+    if (publish_bitmap) {
+      published_pgs_pixels.swap(pixels);
+      published_pgs_version = pgs_version;
+    }
     subtitle_snapshot = subtitle_json;
     published_subtitle_sequence = subtitle_sequence;
     published_subtitle_ns = observed_ns;
@@ -2143,6 +2231,27 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_vrpassthroughplayer_plugin_MpvSource
   } catch (const std::exception &failure) {
     error(env, failure);
     return 0;
+  }
+}
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_subtitleBitmap(JNIEnv *env, jclass,
+                                                                   jlong handle, jlong version) {
+  try {
+    auto source = find(handle);
+    std::lock_guard<std::mutex> lock(source->status_mutex);
+    if (version <= 0 || source->closing.load() || source->seek_in_progress.load() ||
+        source->last_epoch.load() < source->epoch_floor.load() ||
+        static_cast<uint64_t>(version) != source->published_pgs_version)
+      return env->NewByteArray(0);
+    const auto &pixels = source->published_pgs_pixels;
+    auto result = env->NewByteArray(static_cast<jsize>(pixels.size()));
+    if (result && !pixels.empty())
+      env->SetByteArrayRegion(result, 0, static_cast<jsize>(pixels.size()),
+                              reinterpret_cast<const jbyte *>(pixels.data()));
+    return result;
+  } catch (const std::exception &failure) {
+    error(env, failure);
+    return nullptr;
   }
 }
 extern "C" JNIEXPORT jstring JNICALL

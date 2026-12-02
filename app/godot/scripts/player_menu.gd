@@ -10,6 +10,8 @@ signal secondary_subtitle_requested(track_id: int)
 signal adjustment_requested(key: String, value: Variant)
 signal adjustment_committed
 
+const STEP_BACK := 226
+const STEP_FORWARD := 227
 const SEEK := 200
 const QUICK_SCREEN := 223
 const BROWSE := 225
@@ -392,7 +394,7 @@ func _refresh_live_values() -> void:
 		if button.target >= BookmarkMenu.GROUP and button.target < BookmarkMenu.GROUP + 1000:
 			button.enabled = _state.get("bookmark_seekable", false)
 			continue
-		if button.target == SEEK:
+		if button.target in [SEEK, STEP_BACK, STEP_FORWARD]:
 			button.enabled = _can_seek()
 			continue
 		if button.target < 100 or button.target >= 100 + OPERATIONS[section].size():
@@ -734,6 +736,14 @@ func _draw_bar() -> void:
 	_status = _label("", Vector3(0, -0.155, 0.005), 15)
 	_refresh_status_label()
 	_bar_drawn = _bar_key()
+	if has_video:
+		var step := int(_state.get("seek_step", 10))
+		_button(
+			STEP_BACK, "−%d s" % step, Vector2(-0.085, -0.032), Vector2(0.12, 0.04), _can_seek()
+		)
+		_button(
+			STEP_FORWARD, "+%d s" % step, Vector2(0.085, -0.032), Vector2(0.12, 0.04), _can_seek()
+		)
 	_seek_bar(BAR_SEEK_Y)
 	_place_device_status(Vector2(0, HEADER_Y))
 	bookmarks.draw(false, false)
@@ -899,6 +909,7 @@ func _transport_key() -> String:
 			int(_state.get("geometry", 0)) == 0,
 			_enabled("subtitles"),
 			_enabled("stereo_view"),
+			_state.get("seek_step", 10),
 			_enabled("previous_video"),
 			_enabled("next_video"),
 			controls_opacity,
@@ -940,6 +951,7 @@ func _bar_key() -> String:
 	return str(
 		[
 			_state.get("audio_available", false),
+			_state.get("seek_step", 10),
 			_state.get("has_previous_video", false),
 			_state.get("has_next_video", false),
 			_settings_key() if not _quick_open.is_empty() else "",
@@ -964,6 +976,7 @@ func _bar_key() -> String:
 			_state.get("dual_subtitles", false),
 			_state.get("secondary_subtitle_track", 0),
 			_state.get("primary_subtitle_id", 0),
+			_state.get("primary_bitmap", false),
 			bookmarks.key(),
 			_state.get("audio_options", []),
 			_state.get("audio_track_id", -1),
@@ -978,6 +991,7 @@ func _bar_key() -> String:
 			_state.get("stereo_focus", 1.5),
 			_state.get("subtitle_transparency", 0),
 			_state.get("subtitle_follow_view", false),
+			_state.get("subtitle_depth_mode", 0),
 			_state.get("hdr_to_sdr", false),
 			_state.get("subtitle_palette", 0)
 		]
@@ -1018,6 +1032,7 @@ func _settings_key() -> String:
 			_state.get("stereo_focus", 1.5),
 			_state.get("subtitle_transparency", 0),
 			_state.get("subtitle_follow_view", false),
+			_state.get("subtitle_depth_mode", 0),
 			_state.get("hdr_to_sdr", false),
 			_state.get("subtitle_palette", 0)
 		]
@@ -1125,6 +1140,10 @@ func _activate(target: int) -> void:
 		recent_requested.emit()
 		return
 	if _activate_slider_reset(target):
+		return
+	if target in [STEP_BACK, STEP_FORWARD]:
+		if _can_seek():
+			action_requested.emit("seek_back" if target == STEP_BACK else "seek_forward")
 		return
 	if target == QUICK_CLOSE:
 		_toggle_popup("")

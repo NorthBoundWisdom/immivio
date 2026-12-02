@@ -105,7 +105,7 @@ func run() -> void:
 					packed.set_pixel(
 						x if stacked else x + 512,
 						y + 256 if stacked else y,
-						eye.get_pixel((x + shift) % 512, y)
+						eye.get_pixel((x + (shift / 2 if y > 148 else shift)) % 512, y)
 					)
 			var texture := ImageTexture.create_from_image(packed)
 			var sample: Image = await Focus.capture(
@@ -123,6 +123,21 @@ func run() -> void:
 			check(
 				measured.valid and absf(measured.degrees - 2.8125) < 0.4,
 				"Rectified GPU probe retains stereo disparity for both packings"
+			)
+			var lower: Image = await Focus.capture(
+				owner,
+				texture.get_rid(),
+				{
+					"source_size": Vector2(packed.get_size()),
+					"geometry": geometry,
+					"top_bottom": stacked,
+					"gaze": Vector2(0, deg_to_rad(-30))
+				}
+			)
+			var caption_depth := Focus.measure(lower, true)
+			check(
+				caption_depth.valid and absf(caption_depth.degrees - 1.40625) < 0.4,
+				"Lower subtitle region recovers its own disparity independently of the centre"
 			)
 			sample.save_png(folder.path_join("focus-%d-%s.png" % [geometry, str(stacked)]))
 	for half in [false, true]:

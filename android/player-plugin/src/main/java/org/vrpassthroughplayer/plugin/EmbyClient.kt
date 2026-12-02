@@ -55,16 +55,22 @@ internal class EmbyClient(
 
     override fun capabilities(): JSONObject =
         MediaLibraryPresentation.capabilities(
-            facets = listOf("genres", "tags", "performers", "studios"),
-            navigation = listOf("genres", "tags", "folders"),
-            filters = listOf("watched", "min_rating"),
-            favoriteScope = "server",
-            tree = true,
-            excludes = if (account.provider == "emby") listOf("tags") else emptyList(),
-            unclassified = listOf("genres", "tags"),
-        )
+                facets = listOf("genres", "tags", "performers", "studios"),
+                navigation = listOf("genres", "tags", "folders"),
+                filters = listOf("watched", "min_rating"),
+                favoriteScope = "server",
+                tree = true,
+                excludes = if (account.provider == "emby") listOf("tags") else emptyList(),
+                unclassified = listOf("genres", "tags"),
+            )
+            .apply { if (account.provider == "fnos") put("home_layout", "libraries") }
 
     fun login(username: String, password: String): MediaServerAccount {
+        if (account.provider == "fnos")
+            mediaRequire(
+                MediaServerDiscovery.isFnOs(get("System/Info/Public")),
+                "Wrong server type",
+            )
         val auth =
             get(
                 "Users/AuthenticateByName",
@@ -81,6 +87,11 @@ internal class EmbyClient(
 
     override fun probe(): String {
         val info = get("System/Info/Public")
+        if (account.provider == "fnos") {
+            mediaRequire(MediaServerDiscovery.isFnOs(info), "Wrong server type")
+            get("Users/${user()}/Views").getJSONArray("Items")
+            return info.optString("Version")
+        }
         val product = info.optString("ProductName").lowercase()
         mediaRequire(
             !(account.provider == "emby" && product.contains("jellyfin")) &&
@@ -115,7 +126,11 @@ internal class EmbyClient(
             if (requested.isNotBlank()) requested
             else libraries.singleOrNull()?.getString("Id").orEmpty()
         val q = JSONObject().put("library_id", library).put("page", 1).put("sort", "created_at")
-        val recent = browse(q)
+        val recent =
+            if (account.provider == "fnos") {
+                // The chooser renders libraries, so it does not need a global movie listing.
+                JSONObject().put("entries", JSONArray()).put("total", libraries.size)
+            } else browse(q)
         val args =
             browseArgs(q).apply {
                 put("Filters", "IsResumable")
@@ -126,19 +141,47 @@ internal class EmbyClient(
                 )
             }
         val resume =
-            get("Users/${user()}/Items", args).getJSONArray("Items").objects().map(::summary)
+            if (account.provider == "fnos") {
+                // Some fnOS versions ignore the resumable filter. Sort by the user's last play and
+                // keep only videos with a real saved position. History is optional on this page.
+                args.remove("Filters")
+                args["Limit"] = 16
+                args["EnableUserData"] = true
+                try {
+                    get("Users/${user()}/Items", args)
+                        .getJSONArray("Items")
+                        .objects()
+                        .map(::summary)
+                        .filter {
+                            val position = it.optLong("position_ms")
+                            val duration = it.optLong("duration_ms")
+                            position > 0 && (duration <= 0 || position < duration - 1000)
+                        }
+                } catch (e: MediaServerFailure) {
+                    if (e.code in setOf("Request cancelled", "Server authentication required"))
+                        throw e
+                    null
+                } catch (_: org.json.JSONException) {
+                    null
+                }
+            } else get("Users/${user()}/Items", args).getJSONArray("Items").objects().map(::summary)
         return JSONObject()
             .put("capabilities", capabilities())
             .put("total", recent.optInt("total"))
             .put("recent", JSONArray(recent.getJSONArray("entries").objects().take(4)))
-            .put("resume", JSONArray(resume))
+            .apply { if (resume != null) put("resume", JSONArray(resume)) }
             .put("libraries", JSONArray(libraries.map(::summary)))
             .put("library_id", library)
     }
 
     private fun browseArgs(request: JSONObject): LinkedHashMap<String, Any> {
         val page = request.optInt("page", 1).coerceIn(1, 100000)
-        val folders = request.optString("mode") == "folders"
+        val library = account.provider == "fnos" && request.optString("mode") == "library"
+        val collection = request.optString("collection_type").lowercase()
+        val folders =
+            request.optString("mode") == "folders" ||
+                (library &&
+                    collection in setOf("", "homevideos", "mixed", "mixedcontent", "photos"))
         val args =
             linkedMapOf<String, Any>(
                 "Recursive" to !folders,
@@ -158,7 +201,15 @@ internal class EmbyClient(
                     if (request.optString("direction") == "ASC") "Ascending" else "Descending",
             )
         if (folders) args["ExcludeItemTypes"] = "Audio,AudioBook,Book,Game,Photo"
-        else args["IncludeItemTypes"] = "Movie,Episode,Video"
+        else if (library) {
+            if (collection == "movies") args["GroupItemsIntoCollections"] = false
+            args["IncludeItemTypes"] =
+                when (collection) {
+                    "tvshows" -> "Series"
+                    "movies" -> "Movie,Video"
+                    else -> "Movie,Series,Video,BoxSet"
+                }
+        } else args["IncludeItemTypes"] = "Movie,Episode,Video"
         val parent = request.optString("parent_id").ifBlank { request.optString("library_id") }
         if (parent.isNotBlank()) args["ParentId"] = mediaId(parent)
         val q = request.optString("q").take(200)
@@ -196,6 +247,17 @@ internal class EmbyClient(
 
     override fun browse(request: JSONObject): JSONObject {
         val page = request.optInt("page", 1).coerceIn(1, 100000)
+        if (
+            account.provider == "fnos" &&
+                request.optString("mode") == "folders" &&
+                request.optString("parent_type") in setOf("Series", "Season")
+        ) {
+            val seasons = request.optString("parent_type") == "Series"
+            val id = if (seasons) request.optString("parent_id") else request.optString("series_id")
+            val series = runCatching { mediaId(id) }.getOrNull()
+            if (series != null) return fnosChildren(request, page, seasons, series)
+            // A season opened outside its series can still be listed by its own ParentId.
+        }
         val args = browseArgs(request)
         val missing = request.optString("unclassified")
         if (missing.isNotBlank()) {
@@ -210,6 +272,39 @@ internal class EmbyClient(
             )
             .put("total", result.getInt("TotalRecordCount"))
             .put("page", page)
+    }
+
+    private fun fnosChildren(
+        request: JSONObject,
+        page: Int,
+        seasons: Boolean,
+        series: String,
+    ): JSONObject {
+        val parent = mediaId(request.getString("parent_id"))
+        val args = linkedMapOf<String, Any>("UserId" to user())
+        val start = (page - 1) * 48
+        if (!seasons) {
+            args["SeasonId"] = parent
+            args["StartIndex"] = start
+            // fnOS reports the size of this page as its total. A lookahead keeps the next page
+            // reachable.
+            args["Limit"] = 49
+        }
+        val path = if (seasons) "Seasons" else "Episodes"
+        val result = get("Shows/$series/$path", args)
+        val items = result.getJSONArray("Items").objects()
+        // The seasons endpoint returns all seasons even when sent a limit and offset.
+        val window = if (seasons) items.drop(start) else items
+        val total =
+            if (seasons) items.size
+            else maxOf(result.optInt("TotalRecordCount"), start + items.size)
+        val entries =
+            window.take(48).map { item ->
+                summary(item).put("series_id", series).apply {
+                    if (!seasons) put("season_id", parent)
+                }
+            }
+        return JSONObject().put("entries", JSONArray(entries)).put("total", total).put("page", page)
     }
 
     // No shared native 'has no genre/tag' predicate: scan bounded pages, retaining only the
@@ -380,6 +475,14 @@ internal class EmbyClient(
                     "has_cover",
                     !container || data.optJSONObject("ImageTags")?.has("Primary") == true,
                 )
+        if (account.provider == "fnos") {
+            result.put("collection_type", data.optString("CollectionType"))
+            if (userData.has("PlaybackPositionTicks") || userData.has("Played"))
+                result.put("server_position", true)
+            runCatching { mediaId(data.optString("SeriesId")) }
+                .getOrNull()
+                ?.let { result.put("series_id", it) }
+        }
         if (!container) result.put("uri", MediaLibraryUri.scene(account.id, id))
         return result
     }
@@ -480,6 +583,12 @@ internal class EmbyClient(
                 .put("width", video?.optInt("Width") ?: 0)
                 .put("height", video?.optInt("Height") ?: 0)
                 .put("duration_ms", source.optLong("RunTimeTicks").coerceAtLeast(0) / 10000)
+                .apply {
+                    if (result.optBoolean("server_position")) {
+                        put("position_ms", result.getLong("position_ms"))
+                        put("server_position", true)
+                    }
+                }
         }
         return result.put("versions", JSONArray(versions))
     }

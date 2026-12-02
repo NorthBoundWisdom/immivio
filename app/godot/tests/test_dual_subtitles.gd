@@ -116,6 +116,16 @@ func _run() -> void:
 		video.caption.text == "Primary\n第二字幕" and video.caption.visible,
 		"Production polling composes primary above secondary"
 	)
+	video.subtitles.select(5)
+	check(
+		video.dual_subtitles.compose().is_empty(),
+		"PGS primary suppresses secondary text even between bitmap cues"
+	)
+	video.subtitles.select(2)
+	check(
+		video.dual_subtitles.compose() == "第二字幕",
+		"Switching back to text restores the secondary track"
+	)
 	for mutation in [
 		{"session_id": -1},
 		{"source_epoch": 1},

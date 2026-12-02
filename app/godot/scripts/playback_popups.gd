@@ -502,7 +502,10 @@ func draw_quick() -> void:
 
 
 func subtitle_tracks() -> Array:
-	return menu._state.get("subtitle_options", [])
+	var tracks: Array = menu._state.get("subtitle_options", [])
+	if menu._subtitle_secondary:
+		return tracks.filter(func(track): return track.get("codec", "") != "hdmv_pgs_subtitle")
+	return tracks
 
 
 func subtitle_label(track: Dictionary) -> String:
@@ -524,6 +527,12 @@ func subtitle_label(track: Dictionary) -> String:
 
 func subtitle_controls() -> Array:
 	var rows: Array = []
+	var primary := int(menu._state.get("primary_subtitle_id", 0))
+	var bitmap := false
+	for track in subtitle_tracks():
+		if int(track.id) == primary and track.get("codec") == "hdmv_pgs_subtitle":
+			bitmap = not menu._subtitle_secondary
+			break
 	var encoding: Dictionary = menu._state.get(
 		"secondary_subtitle_encoding_row" if menu._subtitle_secondary else "subtitle_encoding_row",
 		{}
@@ -545,6 +554,12 @@ func subtitle_controls() -> Array:
 		}
 	)
 	if immersive_subtitles():
+		rows.append(
+			{
+				"title": "Subtitle depth",
+				"field": SubtitleDepth.mode_row(int(menu._state.get("subtitle_depth_mode", 0)))
+			}
+		)
 		rows.append(
 			{
 				"title": "Follow view",
@@ -592,7 +607,7 @@ func subtitle_controls() -> Array:
 				"field":
 				{
 					"key": "subtitle_flat_position",
-					"enabled": not menu._state.get("subtitle_below_screen", false),
+					"enabled": bitmap or not menu._state.get("subtitle_below_screen", false),
 					"display_value":
 					"%.0f%%" % float(menu._state.get("subtitle_flat_position", 0.0)),
 					"value": menu._state.get("subtitle_flat_position", 0.0),
@@ -605,7 +620,7 @@ func subtitle_controls() -> Array:
 		)
 	rows.append(
 		{
-			"title": "Text size",
+			"title": "Size" if bitmap else "Text size",
 			"field":
 			{
 				"key": "subtitle_size",
@@ -617,6 +632,8 @@ func subtitle_controls() -> Array:
 			}
 		}
 	)
+	if bitmap:
+		return rows
 	rows.append(
 		{
 			"title": "Text color",
@@ -643,6 +660,10 @@ func subtitle_controls() -> Array:
 
 
 func draw_subtitles() -> void:
+	var bitmap: bool = menu._state.get("primary_bitmap", false)
+	if bitmap:
+		menu._subtitle_secondary = false
+	var dual_available: bool = menu._state.get("dual_subtitles_available", false) and not bitmap
 	var tracks := subtitle_tracks()
 	menu._subtitle_offset = clampi(
 		menu._subtitle_offset, 0, maxi(0, tracks.size() - menu.SUBTITLE_ROWS)
@@ -672,13 +693,14 @@ func draw_subtitles() -> void:
 		{
 			"key": "dual_subtitles",
 			"value": menu._state.get("dual_subtitles", false),
-			"enabled": menu._state.get("dual_subtitles_available", false),
+			"enabled": dual_available,
 			"choices": [{"value": false, "label": "Off"}, {"value": true, "label": "On"}]
 		},
 		Vector2(0.14, y),
 		0.64
 	)
-	var dual_title: Label3D = menu._label(I18n.t("Dual subtitles"), Vector3(-0.48, y, 0.004), 17)
+	var dual_caption := I18n.t("PGS: primary subtitle only") if bitmap else I18n.t("Dual subtitles")
+	var dual_title: Label3D = menu._label(dual_caption, Vector3(-0.48, y, 0.004), 17)
 	dual_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	y -= 0.09
 	menu.choices.field(
@@ -686,7 +708,7 @@ func draw_subtitles() -> void:
 		{
 			"key": "subtitle_target",
 			"value": menu._subtitle_secondary,
-			"enabled": menu._state.get("dual_subtitles_available", false),
+			"enabled": dual_available,
 			"choices":
 			[
 				{"value": false, "label": "Primary subtitle"},

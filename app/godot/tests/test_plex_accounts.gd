@@ -30,7 +30,7 @@ func _run() -> void:
 	panel.open("server")
 	check(
 		(
-			menu.rows.size() == 6
+			menu.rows.size() == panel.PROVIDERS.size() + 1
 			and menu.rows.any(func(row): return row.get("account_provider", "") == "plex")
 		),
 		"Plex appears alongside existing server providers"

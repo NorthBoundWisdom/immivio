@@ -3,11 +3,14 @@ extends RefCounted
 const LIMITS := Vector2(0.3, 50.0)
 const SIZE := Vector2i(192, 40)
 const INTERVAL_MS := 500
+const MAX_AGE_MS := 2500
+const CAPTION_FADE_MS := 500
 var distance := 0.0
 var inverse := 0.0
 var recent: Array[float] = []
 var last_valid_ms := 0
 var report := {}
+var _cut_hold_until_ms := 0
 
 
 func reset() -> void:
@@ -15,6 +18,7 @@ func reset() -> void:
 	inverse = 0.0
 	recent.clear()
 	report.clear()
+	_cut_hold_until_ms = 0
 	last_valid_ms = 0
 
 
@@ -49,14 +53,39 @@ static func inverse_distance(
 
 
 func observe(
-	value: Dictionary, ipd: float, angles: Vector2, full_sphere: bool, alignment: float, now_ms: int
+	value: Dictionary,
+	ipd: float,
+	angles: Vector2,
+	full_sphere: bool,
+	alignment: float,
+	now_ms: int,
+	caption: bool = false
 ) -> void:
+	var previous: PackedFloat32Array = report.get("luma", PackedFloat32Array())
+	if caption and not value.get("valid", false) and not value.has("luma"):
+		return
 	report = value.duplicate(true)
+	if caption and not previous.is_empty():
+		var current: PackedFloat32Array = value.get("luma", PackedFloat32Array())
+		if current.size() == previous.size():
+			var change := 0.0
+			for index in current.size():
+				change += absf(previous[index] - current[index])
+			if change / current.size() > 0.22:
+				recent.clear()
+				_cut_hold_until_ms = now_ms + 300
+		if now_ms < _cut_hold_until_ms:
+			return
 	if not value.get("valid", false):
 		return
 	var disparity := deg_to_rad(float(value.degrees)) - alignment * (TAU if full_sphere else PI)
 	# Divergent/zero matches have no finite near depth; preserve a safe far limit.
 	var measured := inverse_distance(disparity, ipd, angles, full_sphere)
+	if caption:
+		# The caption shader applies angular parallax directly in longitude.
+		measured = clampf(
+			2.0 * tan(disparity * 0.5) / maxf(ipd, 0.001), 1.0 / LIMITS.y, 1.0 / LIMITS.x
+		)
 	recent.append(measured)
 	if recent.size() > 3:
 		recent.pop_front()
@@ -66,10 +95,10 @@ func observe(
 	last_valid_ms = now_ms
 
 
-func settle(delta: float, now_ms: int) -> void:
+func settle(delta: float, now_ms: int, grace_ms: int = 0) -> void:
 	if inverse <= 0:
 		return
-	if now_ms - last_valid_ms > 2500:
+	if now_ms - last_valid_ms > MAX_AGE_MS + grace_ms:
 		reset()
 		return
 	var current := 1.0 / distance if distance > 0 else inverse
@@ -77,7 +106,7 @@ func settle(delta: float, now_ms: int) -> void:
 	distance = clampf(1.0 / maxf(current, 0.0001), LIMITS.x, LIMITS.y)
 
 
-static func measure(image: Image) -> Dictionary:
+static func measure(image: Image, caption: bool = false) -> Dictionary:
 	if image == null or image.is_empty() or image.get_size() != SIZE:
 		return {"valid": false}
 	var w := SIZE.x / 2
@@ -89,11 +118,46 @@ static func measure(image: Image) -> Dictionary:
 		for x in w:
 			left[y * w + x] = image.get_pixel(x, y).get_luminance()
 			right[y * w + x] = image.get_pixel(x + w, y).get_luminance()
+	if caption:
+		# Vote across the caption strip so a small foreground object cannot pull
+		# the entire caption close. Repeated patterns and flat blocks abstain.
+		var votes: Array[float] = []
+		for x in [18, 33, 48, 63, 78]:
+			var block := _match(left, right, w, x - 7, x + 7, -10, 10)
+			if block.valid:
+				votes.append(block.degrees)
+		# Coarse luminance changes detect cuts without retaining a decoded frame.
+		var luma := PackedFloat32Array()
+		for y in range(4, SIZE.y, 8):
+			for x in range(8, w, 16):
+				var sum := 0.0
+				for row in range(y - 3, y + 4, 2):
+					for col in range(x - 3, x + 4, 2):
+						sum += left[row * w + col]
+				luma.append(sum / 16.0)
+		if votes.size() < 3:
+			return {"valid": false, "luma": luma}
+		votes.sort()
+		var median: float = votes[votes.size() / 2]
+		var agreeing := votes.filter(func(v): return absf(v - median) < 0.65)
+		return {"valid": agreeing.size() >= 3, "degrees": median, "luma": luma}
+	return _match(left, right, w, 25, 71, -13, 43)
+
+
+static func _match(
+	left: PackedFloat32Array,
+	right: PackedFloat32Array,
+	w: int,
+	x_start: int,
+	x_end: int,
+	min_shift: int,
+	max_shift: int
+) -> Dictionary:
 	var scores: Array[float] = []
 	var best := -1.0
 	var best_shift := 0
 	# 29 degrees across 96 pixels, -4..13 degree disparities.
-	for shift in range(-13, 44):
+	for shift in range(min_shift, max_shift + 1):
 		var sa := 0.0
 		var sb := 0.0
 		var aa := 0.0
@@ -103,7 +167,7 @@ static func measure(image: Image) -> Dictionary:
 		var a_offset := roundi(shift * 0.5)
 		var b_offset := a_offset - shift
 		for y in range(4, SIZE.y - 4, 2):
-			for x in range(25, 71, 2):
+			for x in range(x_start, x_end, 2):
 				var a := left[y * w + x + a_offset]
 				var b := right[y * w + x + b_offset]
 				sa += a
@@ -123,10 +187,11 @@ static func measure(image: Image) -> Dictionary:
 			best_shift = shift
 	var second := -1.0
 	for i in scores.size():
-		if absi(i - 13 - best_shift) > 3:
+		if absi(i + min_shift - best_shift) > 3:
 			second = maxf(second, scores[i])
 	return {
-		"valid": best >= 0.65 and best - second > 0.05 and best_shift > -13 and best_shift < 43,
+		"valid":
+		best >= 0.65 and best - second > 0.05 and best_shift > min_shift and best_shift < max_shift,
 		"degrees": float(best_shift) * 29.0 / w,
 		"peak": best,
 		"runner_up": second

@@ -15,6 +15,8 @@ var volume_controls := false
 
 var _grab := {}
 var _library_grab := {}
+var _two_hand := {}
+var _await_pinch_release := false
 
 
 func _init(host: Node3D) -> void:
@@ -686,11 +688,77 @@ func _dispatch_hand_input(inputs: Dictionary, _delta: float = 1.0 / 72.0) -> voi
 		return
 	if volume_controls:
 		return
+	if _handle_two_hand(host, inputs):
+		return
 	for hand in inputs:
 		if inputs[hand].get("pressed", false):
 			_on_pointer_button("trigger_click", hand)
 		if inputs[hand].get("released", false):
 			_on_pointer_release("trigger_click", hand)
+
+
+func _handle_two_hand(host: Node3D, inputs: Dictionary) -> bool:
+	var points: Array[Vector3] = []
+	var pressed := false
+	for hand in ["left_hand", "right_hand"]:
+		var sample: Dictionary = inputs.get(hand, {})
+		var ray: Variant = host.hand_pointers[hand].ray if host.hand_pointers.has(hand) else null
+		if sample.get("source") == "hand" and sample.get("down", false) and ray != null:
+			points.append(ray[0])
+			pressed = pressed or sample.get("pressed", false)
+	if _await_pinch_release:
+		_await_pinch_release = not points.is_empty()
+		return true
+	var eligible: bool = (
+		points.size() == 2
+		and host.input_source.input_focused()
+		and not host.input_source.active_menu()
+		and host.input_source.head_tracked()
+		and host.video.geometry == Geometry.Geometry.FLAT
+		and host.video.panel.visible
+		and not host.video.local_uri.is_empty()
+	)
+	if not _two_hand.is_empty() and (not eligible or _two_hand.uri != host.video.local_uri):
+		if _two_hand.uri == host.video.local_uri and _two_hand.changed:
+			host.presentation_coordinator._save_screen()
+		_two_hand.clear()
+		_await_pinch_release = not points.is_empty()
+		return true
+	if not eligible:
+		return false
+	var span := points[0].distance_to(points[1])
+	var middle := (points[0] + points[1]) / 2.0
+	if _two_hand.is_empty():
+		if not pressed:
+			return false
+		for hand in inputs:
+			_cancel_pointer(hand)
+		if span < 0.08 * XRServer.world_scale:
+			_await_pinch_release = true
+			return true
+		var axis: Vector3 = (host.video.panel.global_position - host.eye()).normalized()
+		_two_hand = {
+			"span": span,
+			"last_span": span,
+			"middle": middle,
+			"axis": axis,
+			"scale": host.video.screen_scale,
+			"depth": 0.0,
+			"uri": host.video.local_uri,
+			"changed": false
+		}
+		return true
+	var epsilon := 0.015 * XRServer.world_scale
+	if absf(span - float(_two_hand.last_span)) > epsilon:
+		host.video.set_screen_scale(float(_two_hand.scale) * span / float(_two_hand.span))
+		_two_hand.last_span = span
+		_two_hand.changed = true
+	var depth := (middle - Vector3(_two_hand.middle)).dot(_two_hand.axis)
+	if absf(depth - float(_two_hand.depth)) > epsilon:
+		host.presentation_coordinator._push_screen(depth - float(_two_hand.depth))
+		_two_hand.depth = depth
+		_two_hand.changed = true
+	return true
 
 
 func _cancel_pointer(hand: String) -> void:
@@ -726,6 +794,10 @@ func _on_input_session_changed() -> void:
 
 
 func _cancel_tracked_input(host: Node3D) -> void:
+	if not _two_hand.is_empty() and _two_hand.changed and _two_hand.uri == host.video.local_uri:
+		host.presentation_coordinator._save_screen()
+	_two_hand.clear()
+	_await_pinch_release = false
 	host.trigger_taps.clear()
 	for hand in host.hand_pointers:
 		host.hand_pointers[hand].update({}, 0)

@@ -30,7 +30,7 @@ static func compatible(video: Object) -> String:
 		return "packed alpha needs shader"
 	if video.color_grade.preset != "Original" or video.sharpness > 0:
 		return "picture settings need shader"
-	if video.stereo_focus_active():
+	if video.stereo_focus_active() or video.caption_depth_active():
 		return "stereo focus needs shader"
 	if video.stereo_alignment_active():
 		return "stereo alignment needs shader"

@@ -27,6 +27,8 @@ class MediaServerDiscoveryTest {
                     when {
                         url.path == "/System/Info/Public" && provider == "emby" ->
                             """{"Id":"1","Version":"4","LocalAddresses":[],"RemoteAddresses":[],"ServerName":"NAS"}"""
+                        url.path == "/System/Info/Public" && provider == "fnos" ->
+                            """{"Id":"3","Version":"1","OperatingSystem":"fnOS","ProductName":"Jellyfin Server"}"""
                         url.path == "/System/Info/Public" && provider == "jellyfin" ->
                             """{"Id":"2","Version":"10","ProductName":"Jellyfin Server"}"""
                         url.path == "/graphql" && provider == "stash" ->
@@ -42,9 +44,10 @@ class MediaServerDiscoveryTest {
 
     @Test
     fun identifiesAllProvidersWithoutCredentialsOrPortGuessing() {
-        for (provider in listOf("emby", "jellyfin", "stash", "xbvr")) scanner(provider).use {
-            assertEquals(provider, it.identify("http://192.168.31.185:12345")?.provider)
-        }
+        for (provider in listOf("emby", "jellyfin", "stash", "xbvr", "fnos")) scanner(provider)
+            .use {
+                assertEquals(provider, it.identify("http://192.168.31.185:12345")?.provider)
+            }
         scanner("other").use { assertNull(it.identify("http://192.168.31.185:9999")) }
         scanner("locked").use {
             assertEquals(

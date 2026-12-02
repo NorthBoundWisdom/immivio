@@ -740,7 +740,8 @@ func _menu_state() -> Dictionary:
 			else:
 				audio_options.append(option)
 	audio_options.append({"value": 0, "label": "Off"})
-	var text_tracks: Array = host.video.subtitle_tracks()
+	var subtitle_options: Array = host.video.subtitle_tracks()
+	var primary_bitmap: bool = host.video.dual_subtitles.primary_is_bitmap()
 	var result = {
 		"has_video":
 		(
@@ -749,6 +750,7 @@ func _menu_state() -> Dictionary:
 		),
 		"has_previous_video": not host.playback_coordinator._adjacent_video(-1).is_empty(),
 		"has_next_video": not host.playback_coordinator._adjacent_video(1).is_empty(),
+		"seek_step": host.seek_step,
 		"playing": host.video.requested_play,
 		"playback_state": host.video.media.state,
 		"ai_enabled": false,
@@ -797,6 +799,7 @@ func _menu_state() -> Dictionary:
 		"stereo_focus": host.video.stereo_focus,
 		"stereo_focus_mode": host.video.stereo_focus_mode,
 		"subtitle_transparency": host.video.subtitle_transparency,
+		"subtitle_depth_mode": host.video.subtitle_depth_mode,
 		"subtitle_follow_view": host.video.subtitle_follow_view,
 		"hdr_to_sdr": host.video.hdr_to_sdr,
 		"subtitle_palette": host.video.subtitle_palette,
@@ -809,13 +812,15 @@ func _menu_state() -> Dictionary:
 		"subtitle_direction": host.video.subtitle_direction,
 		"grade_values": host.video.color_grade.values(),
 		"depth_error": str(host.video.media.playback.get("depth_error", "")),
-		"text_subtitle_tracks": text_tracks.size(),
-		"subtitle_options": text_tracks,
+		"text_subtitle_tracks":
+		subtitle_options.filter(func(track): return track.codec != "hdmv_pgs_subtitle").size(),
+		"subtitle_options": subtitle_options,
 		"subtitle_encoding_row": host.video.subtitle_encoding_row(),
 		"subtitle_track": host.video.subtitles.requested_track,
 		"subtitle_below_screen": host.video.subtitle_below_screen,
 		"primary_subtitle_id": host.video.dual_subtitles.primary_id(),
-		"dual_subtitles": host.video.dual_subtitles.enabled,
+		"primary_bitmap": primary_bitmap,
+		"dual_subtitles": host.video.dual_subtitles.enabled and not primary_bitmap,
 		"dual_subtitles_available": host.video.dual_subtitles.supported(),
 		"secondary_subtitle_track": host.video.dual_subtitles.state.requested_track,
 		"secondary_subtitle_encoding_row": host.video.subtitle_encoding_row(true),

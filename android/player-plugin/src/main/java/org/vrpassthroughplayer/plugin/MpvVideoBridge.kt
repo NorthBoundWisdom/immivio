@@ -608,6 +608,12 @@ internal class MpvVideoBridge(
         return true
     }
 
+    fun subtitleBitmap(id: Int, handle: Long, version: Long): ByteArray {
+        val session = sessions[id] ?: return byteArrayOf()
+        if (!active(session) || handle <= 0 || handle != session.host.handle) return byteArrayOf()
+        return MpvSourceNative.subtitleBitmap(handle, version)
+    }
+
     fun subtitles(id: Int, afterSequence: Long): String {
         val session = sessions[id] ?: return ""
         if (!active(session) || session.host.handle <= 0 || afterSequence < 0) return ""

@@ -73,6 +73,7 @@ internal class AccountManager(private val host: () -> Activity?) {
                     setOf(
                         "emby",
                         "jellyfin",
+                        "fnos",
                         "stash",
                         "xbvr",
                         "plex",
@@ -92,7 +93,10 @@ internal class AccountManager(private val host: () -> Activity?) {
                 s.set(
                     "base",
                     s.old?.base
-                        ?: data.optString("base", if (provider == "plex") "" else "http://"),
+                        ?: data.optString(
+                            "base",
+                            if (provider in setOf("plex", "fnos")) "" else "http://",
+                        ),
                 )
                 s.set("username", s.old?.username ?: "")
             }
@@ -311,7 +315,7 @@ internal class AccountManager(private val host: () -> Activity?) {
             MediaServerAccount(
                 old?.id ?: UUID.randomUUID().toString(),
                 s.value("name").trim().take(80).ifBlank { providerName(s.provider) },
-                MediaServerAccount.address(s.value("base")),
+                MediaServerAccount.address(s.value("base"), s.provider),
                 "",
                 s.provider,
                 old?.userId ?: "",
@@ -325,7 +329,7 @@ internal class AccountManager(private val host: () -> Activity?) {
                 secret.isEmpty()
         if (s.provider == "plex") mediaRequire(sameLogin, "Server authentication required")
         val authenticated =
-            if (s.provider in setOf("emby", "jellyfin")) {
+            if (s.provider in setOf("emby", "jellyfin", "fnos")) {
                 if (sameLogin) candidate.copy(key = old!!.key)
                 else
                     MediaServerHttp(candidate).use { http ->
@@ -546,6 +550,7 @@ internal class AccountManager(private val host: () -> Activity?) {
             "stash" to "Stash",
             "emby" to "Emby",
             "jellyfin" to "Jellyfin",
+            "fnos" to "FN Media",
             "xbvr" to "XBVR",
             "plex" to "Plex",
         )[provider] ?: provider

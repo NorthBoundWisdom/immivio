@@ -630,6 +630,10 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         !closed.get() && mpv.setSecondarySubtitle(id, trackId)
 
     @UsedByGodot
+    fun get_mpv_subtitle_bitmap(id: Int, handle: Long, version: Long): ByteArray =
+        if (closed.get()) byteArrayOf() else mpv.subtitleBitmap(id, handle, version)
+
+    @UsedByGodot
     fun get_mpv_subtitles(id: Int, afterSequence: Long): String =
         if (closed.get()) "" else mpv.subtitles(id, afterSequence)
 

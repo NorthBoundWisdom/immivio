@@ -57,10 +57,12 @@ internal data class MediaServerAccount(
     }
 
     companion object {
-        fun address(raw: String): String {
+        fun address(raw: String, provider: String = ""): String {
+            val input = raw.trim()
+            val bareHost = provider == "fnos" && !input.contains("://")
             val uri =
                 try {
-                    URI(raw.trim())
+                    URI(if (bareHost) "http://$input" else input)
                 } catch (_: Exception) {
                     throw MediaServerFailure("Invalid server address")
                 }
@@ -77,6 +79,15 @@ internal data class MediaServerAccount(
                     uri.port in -1..65535,
                 "Invalid server address",
             )
+            if (
+                provider == "fnos" &&
+                    uri.scheme == "http" &&
+                    uri.port == -1 &&
+                    uri.path.trim('/').isEmpty() &&
+                    (bareHost || uri.host.matches(Regex("[0-9.]+")))
+            ) {
+                return URI("http", null, uri.host, 8005, null, null, null).toASCIIString()
+            }
             return uri.toASCIIString().trimEnd('/')
         }
     }
@@ -189,18 +200,23 @@ internal class MediaServerHttp(
                             )
 
                     "emby",
-                    "jellyfin" -> {
+                    "jellyfin",
+                    "fnos" -> {
                         val scheme = if (account.provider == "emby") "Emby" else "MediaBrowser"
                         var authorization =
                             "$scheme Client=\"Quest Player\", Device=\"Quest\", DeviceId=\"${account.id}\", Version=\"0.2\""
                         if (account.key.isNotEmpty()) {
                             // Jellyfin 12 disables legacy token headers; keep its token in the
                             // MediaBrowser header.
-                            if (account.provider == "jellyfin")
+                            if (account.provider != "emby")
                                 authorization += ", Token=\"${account.key}\""
                             else c.setRequestProperty("X-Emby-Token", account.key)
                         }
-                        c.setRequestProperty("Authorization", authorization)
+                        c.setRequestProperty(
+                            if (account.provider == "fnos") "X-Emby-Authorization"
+                            else "Authorization",
+                            authorization,
+                        )
                     }
 
                     "xbvr" ->
@@ -349,7 +365,8 @@ internal fun mediaClient(account: MediaServerAccount, http: MediaServerHttp): Me
     when (account.provider) {
         "stash" -> StashClient(account, http)
         "emby",
-        "jellyfin" -> EmbyClient(account, http)
+        "jellyfin",
+        "fnos" -> EmbyClient(account, http)
         "xbvr" -> XbvrClient(account, http)
         "plex" -> PlexClient(account, http)
         else -> throw MediaServerFailure("Unsupported server")

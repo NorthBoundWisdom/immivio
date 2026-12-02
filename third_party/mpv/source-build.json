@@ -88,6 +88,7 @@
   "build_ffmpeg": true,
   "ffmpeg_patch": "native/mpv/patches/0002-ffmpeg-mediacodec-hints.patch",
   "extra_patches": [
-    "native/mpv/patches/0003-surface-cadence.patch"
+    "native/mpv/patches/0003-surface-cadence.patch",
+    "native/mpv/patches/0004-pgs-bitmap.patch"
   ]
 }

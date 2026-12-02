@@ -36,17 +36,27 @@ internal class HttpRangeStreamSource(
     init {
         try {
             link = resolve(http)
-            val c = http.open(link.url, "bytes=0-0")
-            try {
-                val range = validate(c, 0)
-                mediaRequire(range.second == 0L, "Server does not support seeking")
-                size = range.third
-            } finally {
-                http.release(c)
-            }
+            size =
+                try {
+                    probeSize(0)
+                } catch (e: MediaServerFailure) {
+                    if (e.code != "Invalid byte range") throw e
+                    probeSize(1023)
+                }
         } catch (e: Exception) {
             http.close()
             throw e
+        }
+    }
+
+    private fun probeSize(end: Long): Long {
+        val c = http.open(link.url, "bytes=0-$end")
+        try {
+            val range = validate(c, 0)
+            mediaRequire(range.second <= end, "Invalid byte range")
+            return range.third
+        } finally {
+            http.release(c)
         }
     }
 
@@ -90,7 +100,15 @@ internal class HttpRangeStreamSource(
                     if (next != offset || offset > end) disconnect()
                     input
                 }
-            val stream = cached ?: connect(offset)
+            val stream =
+                cached
+                    ?: try {
+                        connect(offset)
+                    } catch (e: MediaServerFailure) {
+                        if (e.code != "Invalid byte range") throw e
+                        synchronized(this) { mediaRequire(!done && !closed, "Request cancelled") }
+                        connect(offset)
+                    }
             val n = stream.read(buffer, 0, minOf(length.toLong(), end - offset + 1).toInt())
             mediaRequire(n > 0, "Stream interrupted")
             next = offset + n

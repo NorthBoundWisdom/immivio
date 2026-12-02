@@ -45,6 +45,7 @@ func _library_settings() -> Dictionary:
 		"seek_step": host.seek_step,
 		"hdr_to_sdr": host.video.hdr_to_sdr,
 		"subtitle_transparency": host.video.subtitle_transparency,
+		"subtitle_depth_mode": host.video.subtitle_depth_mode,
 		"subtitle_follow_view": host.video.subtitle_follow_view,
 		"output_width": Quality.load_output_choice(host.settings),
 		"show_fps": host.fps_overlay != null and host.fps_overlay.visible,
@@ -98,6 +99,12 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 				return
 			host.video.set_hdr_to_sdr(value)
 			host.settings.set_value("video", "hdr_to_sdr", value)
+			host.settings.save(host.settings_path)
+		"subtitle_depth_mode":
+			if not value is int or value not in [0, 1, 2]:
+				return
+			host.video.subtitle_depth_mode = value
+			host.settings.set_value("subtitles", "depth_mode", value)
 			host.settings.save(host.settings_path)
 		"subtitle_follow_view":
 			if not value is bool:

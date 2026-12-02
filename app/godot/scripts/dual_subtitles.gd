@@ -26,6 +26,16 @@ func primary_id() -> int:
 	)
 
 
+func primary_is_bitmap() -> bool:
+	if not video.subtitles.bitmap.is_empty():
+		return true
+	var id := primary_id()
+	for track in video.media.playback.get("details", {}).get("subtitle_tracks", []):
+		if int(track.get("id", 0)) == id:
+			return track.get("codec") == "hdmv_pgs_subtitle"
+	return false
+
+
 func reset() -> void:
 	enabled = false
 	state.select(0)
@@ -39,7 +49,7 @@ func select(id: int, remember: bool = true) -> bool:
 		id > 0
 		and (
 			id == primary_id()
-			or not video.subtitle_tracks().any(func(track): return int(track.id) == id)
+			or not video.subtitle_tracks(true).any(func(track): return int(track.id) == id)
 		)
 	):
 		return false
@@ -101,6 +111,11 @@ func compose() -> String:
 	if video.subtitles.requested_track == 0:
 		return ""
 	var primary: String = video.subtitles.text
-	if not enabled or state.requested_track == primary_id() or state.text.is_empty():
+	if (
+		not enabled
+		or state.requested_track == primary_id()
+		or state.text.is_empty()
+		or primary_is_bitmap()
+	):
 		return primary
 	return state.text if primary.is_empty() else primary + "\n" + state.text

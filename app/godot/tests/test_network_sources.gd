@@ -205,8 +205,8 @@ func _run() -> void:
 		menu.network.open()
 		menu.test_activate(menu.network.ADD)
 		check(
-			menu.rows.size() == 7 and menu.network.mode == "add",
-			"Shared folders, DLNA and five server providers are sibling choices"
+			menu.rows.size() == 8 and menu.network.mode == "add",
+			"Shared folders, DLNA and six server providers are sibling choices"
 		)
 		menu.test_choose(menu.rows.filter(func(row): return row.network_type == type)[0])
 		check(
@@ -284,7 +284,7 @@ func _run() -> void:
 		(
 			menu.section == Library.Section.NETWORK
 			and menu.network.mode == "add"
-			and menu.rows.size() == 7
+			and menu.rows.size() == 8
 		),
 		"Manual addition from discovery returns to the flat chooser"
 	)

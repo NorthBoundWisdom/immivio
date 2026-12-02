@@ -153,6 +153,9 @@ class Movie:
 	func auto_layout_pending() -> bool:
 		return false
 
+	func caption_depth_active() -> bool:
+		return false
+
 	func stereo_focus_active() -> bool:
 		return false
 

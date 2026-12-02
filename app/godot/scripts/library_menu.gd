@@ -874,7 +874,8 @@ func _settings_rows() -> Array[Dictionary]:
 						{"value": "right_hand", "label": "Right hand"},
 						{"value": "both", "label": "Both hands"}
 					],
-					true
+					true,
+					"Pinch a screen corner to resize"
 				)
 			)
 			if settings.get("volume_controls_available", false):
@@ -1067,6 +1068,8 @@ func _subtitle_rows(settings: Dictionary) -> Array[Dictionary]:
 	var distance := SubtitleDepth.slider_row(
 		"subtitle_distance", float(settings.get("subtitle_distance", SubtitleDepth.DEFAULT))
 	)
+	var mode := SubtitleDepth.mode_row(int(settings.get("subtitle_depth_mode", 0)))
+	mode.title = I18n.t("Subtitle depth")
 	distance.title = I18n.t("Subtitle distance")
 	var direction := SubtitleDepth.direction_row(int(settings.get("subtitle_direction", 0)))
 	direction.title = I18n.t("Subtitle direction")
@@ -1079,6 +1082,7 @@ func _subtitle_rows(settings: Dictionary) -> Array[Dictionary]:
 		distance,
 		direction,
 		position,
+		mode,
 		_switch_row(
 			"Follow view", "subtitle_follow_view", settings.get("subtitle_follow_view", false)
 		),

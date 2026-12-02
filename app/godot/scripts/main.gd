@@ -276,6 +276,8 @@ func _ready() -> void:
 	video.subtitle_transparency = playback_preferences.transparency(
 		settings.get_value("subtitles", "transparency", 0.0)
 	)
+	var depth_mode: Variant = settings.get_value("subtitles", "depth_mode", 0)
+	video.subtitle_depth_mode = depth_mode if depth_mode is int and depth_mode in [0, 1, 2] else 0
 	video.subtitle_follow_view = settings.get_value("subtitles", "follow_view", false) == true
 	video.hdr_to_sdr = settings.get_value("video", "hdr_to_sdr", false) == true
 	video.reuse_last_mode = bool(settings.get_value("video", "reuse_last_mode", false))
@@ -568,6 +570,7 @@ func _process(delta: float) -> void:
 					and (
 						video.hdr_to_sdr_active()
 						or (video.stereo_focus_mode == 1 and video.stereo_focus_active())
+						or video.caption_depth_active()
 						or (video.layer_shown and not video.surface_requested)
 						or str(details.get("paused_for_cache", "")) in ["yes", "true"]
 					)
