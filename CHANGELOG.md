@@ -6,6 +6,20 @@
 
 Newest first, with the main changes that affect everyday use. Unreleased items are not yet part of a public release. Versions 0.6.0 and earlier belong to the original project. Photo viewing, cloud drives and AI 3D conversion appear only as historical features and were removed later; see the [README](README.md) for current capabilities.
 
+## 1.0.5 — 2026-12-02
+
+**中文**
+
+- 修复 Emby 和 Jellyfin 分段影片切走后重开 CD1，播完跳到队列中其他影片的问题。
+- 平面视频可以左右旋转 90°。本地和 SMB 剧集支持自动加载 Subs/ 下的字幕，屏下字幕偏好可跨影片保存。
+- 改善硬件解码、跳转后的画面恢复、120 Hz 播放降档和手柄输入。
+
+**English**
+
+- Fixed Emby and Jellyfin multipart playback skipping to another queued movie after returning to disc one.
+- Flat videos can rotate 90° in either direction. Local and SMB episodes can load subtitles from Subs/ folders, and below-screen captions remember your preference across videos.
+- Improved hardware decoding, picture recovery after seeking, refresh-rate fallback at 120 Hz, and controller input.
+
 ## 1.0.4 — 2026-11-28
 
 **中文**
