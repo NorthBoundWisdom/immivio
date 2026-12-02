@@ -206,6 +206,8 @@ internal object DlnaClient {
     /**
      * Read the complete level before client-side name sorting. Offsets include unsupported items.
      */
+    class EmptyMetadataResponse : IllegalStateException("DLNA server unavailable")
+
     fun browse(server: Server, objectId: String, metadata: Boolean = false): JSONArray {
         val deadline = System.nanoTime() + 60_000_000_000L
         if (metadata) return browsePage(server, objectId, 0, true, deadline).entries
@@ -304,7 +306,9 @@ internal object DlnaClient {
                     (nodes.item(i) as Element).getAttribute("id")
                 )
             }
-            check(count("NumberReturned")?.let { it == ids.size } != false) {
+            val returned = count("NumberReturned")
+            if (metadata && returned == 1 && ids.isEmpty()) throw EmptyMetadataResponse()
+            check(returned == null || returned == ids.size) {
                 "DLNA server unavailable"
             }
             return BrowsePage(

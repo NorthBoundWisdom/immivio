@@ -316,6 +316,47 @@ class DlnaLibraryTest {
     }
 
     @Test
+    fun emptyItemMetadataCanRefreshOnlyTheExactObjectFromItsKnownParent() {
+        var state = ""
+        var resource = "/old.mp4"
+        var parentLookups = 0
+        var includeOriginal = true
+        MediaServerClientTest.Fixture { request, _, body ->
+                val payload =
+                    when {
+                        request.contains("/description.xml") -> description
+                        body.contains("BrowseMetadata") -> soap(xml(""), returned = 1, total = 1)
+                        else -> {
+                            assertTrue(body.contains("<ObjectID>folder</ObjectID>"))
+                            parentLookups++
+                            val wrong =
+                                """<item id="other"><dc:title>Movie</dc:title><res protocolInfo="http-get:*:video/mp4:*">/wrong.mp4</res></item>"""
+                            val original =
+                                item(
+                                    """<res protocolInfo="http-get:*:video/mp4:*">$resource</res>"""
+                                )
+                            soap(xml(wrong + if (includeOriginal) original else ""))
+                        }
+                    }
+                MediaServerClientTest.Reply(body = payload.toByteArray())
+            }
+            .use { fixture ->
+                val library = DlnaLibrary({ state }, { state = it })
+                val id = library.save(JSONObject().put("location", fixture.url))
+                val old = library.browse(id, "folder").getJSONObject(1).getString("uri")
+                resource = "/fresh.mp4"
+                assertEquals(fixture.url + resource, library.playable(old))
+                includeOriginal = false
+                assertEquals(old, library.playable(old))
+                assertEquals(
+                    fixture.url + "/unknown.mp4",
+                    library.playable(fixture.url + "/unknown.mp4"),
+                )
+                assertEquals(3, parentLookups)
+            }
+    }
+
+    @Test
     fun incompleteMetadataKeepsDirectorySubtitlesAndFollowsChangedResourceUrls() {
         var persisted = ""
         var phase = 0

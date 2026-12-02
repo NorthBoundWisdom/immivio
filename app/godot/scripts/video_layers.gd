@@ -333,6 +333,18 @@ func tick(video: Node3D) -> void:
 		if target == Vector2i.ZERO:
 			hide(video)
 			return
+		if (
+			not force_picture
+			and video.geometry == 0
+			and not video.stereo_sbs
+			and target == size
+			and int(pair.get("source_width", size.x)) == size.x
+		):
+			# The shader can sample this immutable decoder texture at source size.
+			# An equally sized compositor image would require a second full-frame write.
+			reason = "direct source-size picture"
+			hide(video)
+			return
 		var uv: Array = pair.get("color_uv_scale", [1.0, 1.0])
 		var context := [
 			generation,

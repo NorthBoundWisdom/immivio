@@ -45,6 +45,7 @@ BUILD_INPUTS = (
     "native/mpv/patches/0002-ffmpeg-mediacodec-hints.patch",
     "native/mpv/patches/0003-surface-cadence.patch",
     "native/mpv/patches/0004-pgs-bitmap.patch",
+    "native/mpv/patches/0005-ffmpeg-mediacodec-recovery.patch",
     "android/gradle/verification-metadata.xml",
     "app/godot/export_presets.cfg",
     "app/godot/project.godot",

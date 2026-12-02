@@ -461,7 +461,7 @@ func _run() -> void:
 	check(video.mode_memory.sequence == before, "Diagnostic controls do not rewrite user memory")
 	video._remember_file = true
 	video.geometry = 1
-	video._reopen_after_context_loss(uri, "Recovered", 1234, true)
+	video._reopen_after_context_loss(uri, video.media.session_id, 1234, "MPV_GL_CONTEXT_RECREATED")
 	check(
 		video.geometry == 1 and video._remember_file and host.calls.back()[1] == 1234,
 		"Context recovery retains unsaved live choices and memory eligibility"

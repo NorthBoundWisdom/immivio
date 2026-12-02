@@ -361,6 +361,7 @@ func _reset_navigation() -> void:
 	_subtitle_scroll = 0.0
 	section = 0
 	_mode_open = false
+	_show_slider_only()
 
 
 func refresh() -> void:
@@ -372,6 +373,13 @@ func refresh_values() -> void:
 	if not visible:
 		return
 	_state = state_provider.call() if state_provider.is_valid() else {}
+	if _slider_capture_visible:
+		if not _quick_open.is_empty():
+			playback_popups.refresh_values()
+		else:
+			_refresh_adjustments()
+		_show_slider_only()
+		return
 	if not _adjustment.is_empty():
 		if _adjustment in ["stereo_view", "sync"] and _settings_drawn != _settings_key():
 			_finish_adjustment()
@@ -437,6 +445,8 @@ func _refresh_live_values() -> void:
 	if not _quick_open.is_empty():
 		playback_popups.refresh_values()
 	_update_highlights()
+	if not _slider_hidden.is_empty():
+		_show_slider_only()
 
 
 func _process(_delta: float) -> void:
@@ -825,8 +835,51 @@ func _plane_point(origin: Vector3, direction: Vector3) -> Variant:
 	return pointer_plane_point(origin, direction, 0.0)
 
 
+var _slider_hidden: Array[Node3D] = []
+var _slider_capture_visible := false
+
+
+func _show_slider_only() -> void:
+	var keep: Node3D
+	var choice: Dictionary = choices.capture
+	if choice.get("item", {}).get("kind", "") == "slider":
+		keep = choices.sliders.get(int(choice.target), {}).get("node")
+	elif _adjust_rows.has(_adjust_target) and not _adjust_hand.is_empty():
+		keep = _adjust_rows[_adjust_target].get("knob")
+	if is_instance_valid(keep):
+		while keep.get_parent() != self and keep.get_parent() is Node3D:
+			keep = keep.get_parent()
+		if keep.get_parent() != self:
+			keep = null
+	if _slider_capture_visible != (keep != null):
+		_slider_capture_visible = keep != null
+		if xr_surface:
+			xr_surface.invalidate()
+	if keep == null:
+		for node in _slider_hidden:
+			if is_instance_valid(node):
+				node.visible = true
+		_slider_hidden.clear()
+		return
+	for node in get_children():
+		if (
+			node is Node3D
+			and node.visible
+			and node != keep
+			and (
+				node is GeometryInstance3D
+				or node == device_status
+				or node.get_meta("xr_ui_panel", false)
+			)
+		):
+			if not _slider_hidden.has(node):
+				_slider_hidden.append(node)
+			node.visible = false
+
+
 func press_pointer(hand: String, origin: Vector3, direction: Vector3, tracked: bool) -> bool:
 	if choices.press(hand, origin, direction, tracked):
+		_show_slider_only()
 		return true
 	if not bookmarks.capture.is_empty():
 		return true
@@ -848,6 +901,7 @@ func press_pointer(hand: String, origin: Vector3, direction: Vector3, tracked: b
 		_adjust_hand = hand
 		_adjust_target = int(hit.target)
 		_set_adjustment_at(float(hit.point.x))
+		_show_slider_only()
 		return true
 	return super(hand, origin, direction, tracked)
 
@@ -860,12 +914,15 @@ func cancel_pointer(hand: String) -> void:
 		_seek_hand = ""
 		_seek_preview = -1
 	release_pointer(hand, Vector3.ZERO, Vector3.ZERO, false)
+	_show_slider_only()
 	super(hand)
 
 
 func update_pointer(hand: String, origin: Vector3, direction: Vector3, tracked: bool) -> void:
 	super(hand, origin, direction, tracked)
 	choices.update(hand, origin, direction, tracked)
+	if not _slider_hidden.is_empty() and choices.capture.is_empty() and _adjust_hand.is_empty():
+		_show_slider_only()
 	bookmarks.update(hand, origin, direction, tracked)
 	if hand == _seek_hand:
 		if not tracked or not visible or not _can_seek():
@@ -878,6 +935,7 @@ func update_pointer(hand: String, origin: Vector3, direction: Vector3, tracked: 
 	if hand == _adjust_hand:
 		if not visible or not tracked:
 			_finish_adjustment()
+			_show_slider_only()
 		else:
 			var adjust_point: Variant = _plane_point(origin, direction)
 			if adjust_point != null:
@@ -887,6 +945,7 @@ func update_pointer(hand: String, origin: Vector3, direction: Vector3, tracked: 
 func release_pointer(hand: String, _origin: Vector3, _direction: Vector3, _tracked: bool) -> void:
 	if choices.capture.get("hand", "") == hand:
 		choices.release(hand, _origin, _direction, _tracked)
+		_show_slider_only()
 		return
 	bookmarks.release(hand, _origin, _direction, _tracked)
 	if hand == _seek_hand:
@@ -897,6 +956,7 @@ func release_pointer(hand: String, _origin: Vector3, _direction: Vector3, _track
 			seek_requested.emit(target)
 	if hand == _adjust_hand:
 		_finish_adjustment()
+		_show_slider_only()
 
 
 ## Only changes that alter the transport structure require replacing its nodes.
@@ -1262,6 +1322,9 @@ func _update_highlights() -> void:
 				and choices.opened == "audio_track"
 			):
 				button.node.material_override.set_shader_parameter("surface_color", SELECTED)
+
+	if _slider_capture_visible:
+		_show_slider_only()
 
 
 func _enabled(operation: String) -> bool:

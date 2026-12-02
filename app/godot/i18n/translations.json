@@ -506,7 +506,15 @@
     "Subtitle area": "字幕区域",
     "Pinch a screen corner to resize": "捏住屏幕角点可缩放",
     "FN Media": "飞牛影视",
-    "PGS: primary subtitle only": "PGS 仅显示主字幕"
+    "PGS: primary subtitle only": "PGS 仅显示主字幕",
+    "Rotate 90° left": "逆时针旋转 90°",
+    "Rotate 90° right": "顺时针旋转 90°",
+    "System keyboard": "系统键盘",
+    "Use edited text": "使用编辑后的文字",
+    "The video decoder did not return a frame.": "视频解码器未能输出画面。",
+    "Video output was interrupted.": "视频输出中断。",
+    "Video is %.2f fps. Hardware decoding at this size supports up to %.2f fps.": "视频帧率为 %.2f fps。硬件在此分辨率下最高支持 %.2f fps。",
+    "The video frame rate exceeds the hardware decoder limit at this size.": "视频帧率超过硬件在此分辨率下的解码上限。"
   },
   "zh_Hant": {
     "Network media": "網路媒體",
@@ -1015,7 +1023,15 @@
     "Subtitle area": "字幕區域",
     "Pinch a screen corner to resize": "捏住螢幕角落可縮放",
     "FN Media": "飛牛影視",
-    "PGS: primary subtitle only": "PGS 僅顯示主字幕"
+    "PGS: primary subtitle only": "PGS 僅顯示主字幕",
+    "Rotate 90° left": "逆時針旋轉 90°",
+    "Rotate 90° right": "順時針旋轉 90°",
+    "System keyboard": "系統鍵盤",
+    "Use edited text": "使用編輯後的文字",
+    "The video decoder did not return a frame.": "影片解碼器未能輸出畫面。",
+    "Video output was interrupted.": "影片輸出中斷。",
+    "Video is %.2f fps. Hardware decoding at this size supports up to %.2f fps.": "影片影格率為 %.2f fps。硬體在此解析度下最高支援 %.2f fps。",
+    "The video frame rate exceeds the hardware decoder limit at this size.": "影片影格率超過硬體在此解析度下的解碼上限。"
   },
   "ja": {
     "Network media": "ネットワークメディア",
@@ -1524,6 +1540,14 @@
     "Subtitle area": "字幕の表示位置",
     "Pinch a screen corner to resize": "画面の角をつまんでサイズを変更",
     "FN Media": "FN Media",
-    "PGS: primary subtitle only": "PGS は主字幕のみ"
+    "PGS: primary subtitle only": "PGS は主字幕のみ",
+    "Rotate 90° left": "左に90°回転",
+    "Rotate 90° right": "右に90°回転",
+    "System keyboard": "システムキーボード",
+    "Use edited text": "編集したテキストを使う",
+    "The video decoder did not return a frame.": "動画デコーダーからフレームが返りませんでした。",
+    "Video output was interrupted.": "映像出力が中断されました。",
+    "Video is %.2f fps. Hardware decoding at this size supports up to %.2f fps.": "動画は %.2f fps です。この解像度でのハードウェアデコードは最大 %.2f fps です。",
+    "The video frame rate exceeds the hardware decoder limit at this size.": "動画のフレームレートがこの解像度でのハードウェアデコーダーの上限を超えています。"
   }
 }

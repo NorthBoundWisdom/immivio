@@ -86,7 +86,10 @@
   "ffmpeg_revision": "094a2f8a2a",
   "ffmpeg_version": "N-126627-g094a2f8a2a",
   "build_ffmpeg": true,
-  "ffmpeg_patch": "native/mpv/patches/0002-ffmpeg-mediacodec-hints.patch",
+  "ffmpeg_patches": [
+    "native/mpv/patches/0002-ffmpeg-mediacodec-hints.patch",
+    "native/mpv/patches/0005-ffmpeg-mediacodec-recovery.patch"
+  ],
   "extra_patches": [
     "native/mpv/patches/0003-surface-cadence.patch",
     "native/mpv/patches/0004-pgs-bitmap.patch"

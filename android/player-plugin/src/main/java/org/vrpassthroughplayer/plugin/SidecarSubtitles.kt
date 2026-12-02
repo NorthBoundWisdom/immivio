@@ -1,5 +1,6 @@
 package org.vrpassthroughplayer.plugin
 
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
 
@@ -9,6 +10,8 @@ import java.net.URI
  */
 internal object SidecarSubtitles {
     data class Track(val location: String, val title: String, val identity: String = title)
+
+    private const val automaticTrackLimit = 8
 
     // .sub is ambiguous: MPV's detected codec decides whether it is text or bitmap.
     private val extensions = setOf("srt", "ass", "ssa", "vtt", "smi", "sami", "sub")
@@ -24,7 +27,10 @@ internal object SidecarSubtitles {
     fun supported(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase() in extensions
 
-    fun select(video: String, names: Collection<String>): List<String> {
+    fun select(video: String, names: Collection<String>): List<String> =
+        matching(video, names).take(automaticTrackLimit)
+
+    private fun matching(video: String, names: Collection<String>): List<String> {
         val stem = video.substringBeforeLast('.')
         if (stem.isEmpty()) return emptyList()
         return names
@@ -40,8 +46,83 @@ internal object SidecarSubtitles {
                     { it.lowercase() },
                 )
             )
-            .take(8)
     }
+
+    fun forLocal(video: File): List<Track> {
+        val root = video.parentFile ?: return emptyList()
+        fun folder(path: String) = if (path.isEmpty()) root else File(root, path)
+        fun withinParent(file: File): Boolean =
+            file.canonicalFile == File(file.parentFile!!.canonicalFile, file.name)
+        return forDirectoryVideo(
+            video.name,
+            list = { folder(it).list()?.toList().orEmpty() },
+            isDirectory = { parent, name ->
+                val file = File(folder(parent), name)
+                file.isDirectory && withinParent(file)
+            },
+            open = { parent, name ->
+                val file = File(folder(parent), name)
+                if (
+                    file.isFile &&
+                        file.canRead() &&
+                        file.length() > 0 &&
+                        (parent.isEmpty() || withinParent(file))
+                )
+                    Track(file.toURI().toString(), name)
+                else null
+            },
+        )
+    }
+
+    fun forDirectoryVideo(
+        video: String,
+        list: (String) -> List<String>,
+        isDirectory: (String, String) -> Boolean,
+        open: (String, String) -> Track?,
+    ): List<Track> {
+        val stem = video.substringBeforeLast('.')
+        if (!validEntry(stem)) return emptyList()
+        val root = list("")
+        val tracks = mutableListOf<Track>()
+        val titles = hashSetOf<String>()
+        fun append(parent: String, names: List<String>) {
+            for (name in names) {
+                if (tracks.size >= automaticTrackLimit) break
+                if (!validEntry(name) || name.lowercase() in titles) continue
+                val track = runCatching { open(parent, name) }.getOrNull() ?: continue
+                tracks.add(track)
+                titles.add(name.lowercase())
+            }
+        }
+        fun directory(parent: String, entries: List<String>, name: String): String? {
+            val matches =
+                entries
+                    .map { it.removeSuffix("/") }
+                    .distinct()
+                    .filter {
+                        it.equals(name, ignoreCase = true) && isDirectory(parent, it)
+                    }
+            return matches.firstOrNull { it == name } ?: matches.singleOrNull()
+        }
+        append("", matching(video, root))
+        if (tracks.size == automaticTrackLimit) return tracks
+        runCatching {
+            val subs = directory("", root, "Subs") ?: return tracks
+            val entries = list(subs)
+            append(subs, matching(video, entries))
+            if (tracks.size == automaticTrackLimit) return tracks
+            val episode = directory(subs, entries, stem) ?: return tracks
+            val path = "$subs/$episode"
+            append(path, candidates(list(path)))
+        }
+        return tracks
+    }
+
+    private fun validEntry(name: String): Boolean =
+        name.isNotBlank() &&
+            name != "." &&
+            name != ".." &&
+            name.none { it == '/' || it == '\\' || it.isISOControl() }
 
     fun forServer(
         http: MediaServerHttp,

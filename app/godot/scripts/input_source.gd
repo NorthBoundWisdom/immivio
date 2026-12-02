@@ -22,11 +22,19 @@ func controller_allowed(hand: String) -> bool:
 		return false
 	if host.input_coordinator.volume_controls or not input_focused():
 		return false
+	if holding_controller(hand):
+		return controller_ray(hand) != null
 	# Query current data too: XR input signals may arrive before our process callback.
 	return (
 		not HandPointer.is_optical(_hand_tracker(hand))
 		and not HandPointer.is_hand_profile(XRServer.get_tracker(hand) as XRPositionalTracker)
 		and not (host.hand_pointers.has(hand) and host.hand_pointers[hand].source == "hand")
+	)
+
+
+func holding_controller(hand: String) -> bool:
+	return HandPointer.holds_controller(
+		XRServer.get_tracker(hand) as XRPositionalTracker, _hand_tracker(hand)
 	)
 
 
@@ -57,6 +65,8 @@ func ray(hand: String) -> Variant:
 		return null
 	if host.input_coordinator.volume_controls:
 		return null
+	if holding_controller(hand):
+		return controller_ray(hand)
 	if host.hand_pointers.has(hand) and host.hand_pointers[hand].source == "hand":
 		return host.hand_pointers[hand].ray
 	if HandPointer.is_optical(_hand_tracker(hand)):

@@ -334,6 +334,9 @@ func _on_playback_adjustment(key: String, value: Variant) -> void:
 			return
 		host.video.set_screen_scale(float(value) / 100.0)
 		return
+	elif key == "flat_quarter_turn":
+		host.video.rotate_flat_picture(int(value))
+		return
 	elif key == "screen_rotation":
 		host.video.set_screen_rotation(float(value))
 		return

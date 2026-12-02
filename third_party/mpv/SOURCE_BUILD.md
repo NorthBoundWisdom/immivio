@@ -2,11 +2,14 @@
 
 `manifest.json` records the original mpv-android release APK and its historical input hashes. **All eight packaged mpv/FFmpeg libraries now come from the locked source build**, not that APK. `source-build.json` records matching mpv/FFmpeg revisions, every source archive/hash, dependency/tool version and patch. Output hashes live in the build receipt because a different toolchain/build host can change binary bytes.
 
-`tools/build_patched_mpv.py` builds ARM64 / Android API 29 with NDK 30.0.16248370. It applies these narrow adaptations from Thru3D `959abc2`:
+`tools/build_patched_mpv.py` builds ARM64 / Android API 29 with NDK 30.0.16248370. The build applies these patches.
 
 - `0001-aaudio-clock-and-image-fence.patch`: AAudio timestamp extrapolation, bounded reset and GPU-fenced AImage return. The tested arithmetic header matches the patched source byte for byte. Resume timestamps are atomic.
 - `0002-ffmpeg-mediacodec-hints.patch`: real-time priority and source frame-rate hints; one clean decoder reinitialization without hints if configuration/start is rejected. A debug-only environment seam exercises the actual rejection path.
 - `0003-surface-cadence.patch`: bounded MediaCodec Surface release alignment using fresh compositor timing, with normal video timing when unavailable. A submission counter measures decoder releases, not compositor presentation.
+
+- `0004-pgs-bitmap.patch` (Thru3D `5e30a4d`): exports cropped PGS bitmap subtitles to the player.
+- `0005-ffmpeg-mediacodec-recovery.patch` (Thru3D `61c5a43`, `bceffb1`): bounds the MediaCodec feed loop when input and output both stall, and skips H.264 or HEVC non-reference access units when mpv requests decoder frame dropping.
 
 No private upstream source-frame or audio-capture API is imported. The direct decoder Surface has a separate timeline/format contract; it never fabricates a public-API RGBA frame ticket. Godot keeps subtitle composition and the OpenXR frame loop. `native/xr-layer` uses Khronos OpenXR headers from `third_party/openxr` and adapts the upstream layer lifecycle/remapping; it does not ship another loader.
 

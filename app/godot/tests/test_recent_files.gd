@@ -352,7 +352,7 @@ func _run() -> void:
 		"Cancelled/late preflight cannot reopen source"
 	)
 	video._file_permission_persisted = true
-	video._reopen_after_context_loss(a, "Saved A", 23000, true)
+	video._reopen_after_context_loss(a, video.media.session_id, 23000, "MPV_GL_CONTEXT_RECREATED")
 	check(
 		(
 			video._file_permission_persisted

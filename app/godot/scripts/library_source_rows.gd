@@ -48,6 +48,9 @@ func rebuild() -> void:
 						"uri": str(entry.uri)
 					}
 				)
+				if str(entry.uri).begins_with("medialib://"):
+					menu.rows.back()["position_ms"] = int(entry.position_ms)
+					menu.rows.back()["movie_uri"] = str(entry.get("movie_uri", ""))
 				if not str(entry.get("cover", "")).is_empty():
 					menu.rows.back()["cover"] = entry.cover
 				add_progress(menu.rows.back(), entry)

@@ -631,7 +631,11 @@ func _update_hand_input(delta: float) -> void:
 		var sample = {}
 		if host.input_source.input_focused():
 			var tracker = _hand_tracker(hand)
-			if (
+			if host.input_source.holding_controller(hand):
+				var ray: Variant = host.input_source.controller_ray(hand)
+				if ray != null:
+					sample = {"source": "controller", "ray": ray}
+			elif (
 				HandPointer.is_optical(tracker)
 				and host.xr_camera
 				and host.xr_origin

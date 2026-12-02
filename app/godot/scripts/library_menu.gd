@@ -234,6 +234,8 @@ const COVER_BYTES := 2 * 1024 * 1024
 const FOLDER := Color(0.98, 0.78, 0.36)
 const ROW_BASE := 100
 const FIELD_BASE := 200
+const SYSTEM_EDITOR := 239
+var keyboard_draft := preload("res://scripts/system_keyboard_draft.gd").new()
 const KEY_BASE := 300
 
 var catalog: RefCounted  # recent files
@@ -268,6 +270,7 @@ var _covers := {}  # DLNA cover URL -> HTTPRequest while it downloads
 
 
 func dismiss() -> void:
+	keyboard_draft.close()
 	local_thumbnails.cancel(self)
 	_reset_recent_selection()
 	diagnostic_confirmation = false
@@ -1212,6 +1215,7 @@ func _poll_cache_usage() -> void:
 
 
 func _exit_tree() -> void:
+	keyboard_draft.close()
 	local_thumbnails.cancel(self)
 	browse_memory.flush()
 	if _cache_thread:
@@ -1413,6 +1417,8 @@ func _choose(row: Dictionary) -> void:
 		server_browser.choose(row)
 		return
 	if row.has("uri") and not str(row.uri).is_empty():
+		if section == Section.RECENT and server_browser.play_recent(row):
+			return
 		choose_video(str(row.uri), str(row.title))
 	elif row.has("smb_server"):
 		sources.smb_server = str(row.smb_server)
@@ -1475,6 +1481,7 @@ func _choose(row: Dictionary) -> void:
 
 
 func _go_back() -> void:
+	keyboard_draft.close()
 	remember_browse()
 	file_actions.reset()
 	scroll = 0.0
@@ -1602,6 +1609,7 @@ func _refresh_source() -> void:
 
 
 func _open_editor(server: Dictionary) -> void:
+	keyboard_draft.close()
 	file_actions.reset()
 	editor = {
 		"id": str(server.get("id", "")),
@@ -1660,6 +1668,16 @@ func _editor_input(target: int) -> void:
 		return
 	var fields := _editor_fields()
 	var key: String = fields[_field]
+	if target == SYSTEM_EDITOR and key != "password":
+		if keyboard_draft.request > 0:
+			var result: Variant = keyboard_draft.take(key)
+			if result is String:
+				editor[key] = result
+		else:
+			keyboard_draft.open(platform, key, str(editor[key]), 2048, key == "host")
+		refresh()
+		return
+	keyboard_draft.close()
 	if target >= FIELD_BASE and target < FIELD_BASE + fields.size():
 		_field = target - FIELD_BASE
 	elif target >= KEY_BASE and target < KEY_BASE + 40:
@@ -2836,6 +2854,14 @@ func _draw_editor() -> void:
 	_button(BACKSPACE, "", Vector2(0.43, y), Vector2(0.18, 0.085), true, "backspace")
 	# A key among keys: keep the keyboard's rectangle rather than the icon capsule.
 	_buttons.back().node.material_override.set_shader_parameter("corner_radius", CONTROL_RADIUS)
+	if fields[_field] != "password" and keyboard_draft.available(platform):
+		_button(
+			SYSTEM_EDITOR,
+			I18n.t("Use edited text" if keyboard_draft.request > 0 else "System keyboard"),
+			Vector2(0.68, y),
+			Vector2(0.26, 0.085),
+			not _editor_busy()
+		)
 	var actions := -0.44
 	_button(
 		SAVE,

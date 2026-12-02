@@ -259,14 +259,24 @@ func update_playback_policy(
 	fps: float,
 	low_end: bool,
 	now_ms: int,
-	menu_visible: bool = false
+	menu_visible: bool = false,
+	playback_key: String = "",
+	engine_fps: float = 0.0
 ) -> void:
 	var rate := preferred_refresh_rate
+	var protected := performance.check_refresh_load(
+		playback_key,
+		float(xr.display_refresh_rate) if xr and xr.is_initialized() else 0.0,
+		engine_fps,
+		visible and playing,
+		menu_visible,
+		now_ms
+	)
+	if protected:
+		rate = minf(rate, 90.0)
 	if match_video_rate:
 		var available := available_refresh_rates()
-		var cap := (
-			minf(preferred_refresh_rate, 90.0) if low_end or not layer else preferred_refresh_rate
-		)
+		var cap := minf(rate, 90.0) if low_end or not layer else rate
 		rate = performance.video_rate(fps, available, cap) if playing else 0.0
 		if rate <= 0:
 			rate = closest_refresh_rate(available, minf(72.0, preferred_refresh_rate))
@@ -277,7 +287,7 @@ func update_playback_policy(
 	var changes := performance.tick(demand, rate, now_ms)
 	if changes.has("high"):
 		_apply_performance_levels()
-	if match_video_rate and changes.has("rate"):
+	if changes.has("rate"):
 		policy_refresh_rate = float(changes.rate)
 		_apply_refresh_rate()
 	elif (

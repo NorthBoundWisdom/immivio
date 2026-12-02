@@ -5,6 +5,10 @@ const SubtitleDepth := preload("res://scripts/subtitle_depth.gd")
 const GRADE_PREVIOUS := 218
 const GRADE_NEXT := 219
 const GRADE_PAGE_RESET := 220
+const SCREEN_SAVE_DEFAULT := 221
+const SCREEN_GRID := 222
+const ROTATE_LEFT := 228
+const ROTATE_RIGHT := 229
 const GRADE_SAVE_DEFAULT := 441
 const GRADE_CLEAR_FILE := 442
 const GRADE_PAGES := [
@@ -82,7 +86,7 @@ func _button(
 func draw(key: String) -> void:
 	match key:
 		"screen":
-			var y := _panel("Screen layout", 0.82)
+			var y := _panel("Screen layout", 0.94)
 			var presets: Array = []
 			for item in preload("res://scripts/screen_presets.gd").ITEMS:
 				presets.append({"value": item.id, "label": item.title, "hint": item.detail})
@@ -122,8 +126,12 @@ func draw(key: String) -> void:
 				},
 				y - 0.45
 			)
-			_button(221, "Save as default", Vector2(-0.26, 0.43), 0.48)
-			_button(222, "Positioning grid", Vector2(0.26, 0.43), 0.48)
+			var rotation_y := y - 0.56
+			var tools_y := rotation_y - 0.10
+			_button(ROTATE_LEFT, "Rotate 90° left", Vector2(-0.26, rotation_y), 0.48)
+			_button(ROTATE_RIGHT, "Rotate 90° right", Vector2(0.26, rotation_y), 0.48)
+			_button(SCREEN_SAVE_DEFAULT, "Save as default", Vector2(-0.26, tools_y), 0.48)
+			_button(SCREEN_GRID, "Positioning grid", Vector2(0.26, tools_y), 0.48)
 		"speed":
 			var y := _panel("Playback speed", 0.33)
 			_slider("Playback speed", "playback_speed", Vector3(0.25, 3, 0.05), 1, "×", y, 2)
@@ -434,9 +442,12 @@ func action(target: int) -> bool:
 	var key: String = menu._quick_open
 	var adjustment := ""
 	var value: Variant = 0.0
-	if key == "screen" and target in [221, 222]:
-		adjustment = "screen_save_default" if target == 221 else "screen_grid"
+	if key == "screen" and target in [SCREEN_SAVE_DEFAULT, SCREEN_GRID]:
+		adjustment = "screen_save_default" if target == SCREEN_SAVE_DEFAULT else "screen_grid"
 		value = true
+	elif key == "screen" and target in [ROTATE_LEFT, ROTATE_RIGHT]:
+		adjustment = "flat_quarter_turn"
+		value = -1 if target == ROTATE_LEFT else 1
 	elif key == "speed" and target == menu.SPEED_RESET:
 		adjustment = "playback_speed"
 		value = 1.0

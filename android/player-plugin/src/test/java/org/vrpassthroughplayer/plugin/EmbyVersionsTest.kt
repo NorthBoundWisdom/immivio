@@ -105,6 +105,17 @@ class EmbyVersionsTest {
                     val partial = client.detail("unavailable")
                     assertEquals("medialib://srv/scene/unavailable", partial.getString("uri"))
                     assertTrue(partial.has("parts_error"))
+                    val emby = account.copy(provider = "emby")
+                    MediaServerHttp(emby).use { embyHttp ->
+                        assertEquals(
+                            listOf("plain", "two"),
+                            EmbyClient(emby, embyHttp)
+                                .detail("plain")
+                                .getJSONArray("parts")
+                                .objects()
+                                .map { it.getString("id") },
+                        )
+                    }
                 }
             }
     }

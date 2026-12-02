@@ -25,6 +25,7 @@ func open_external(value: Dictionary) -> void:
 	var uri := str(value.get("uri", ""))
 	if not uri.begins_with("externalvideo://"):
 		return
+	host.library_menu.server_browser.cancel_queue_part_lookup()
 	host.library_menu.dismiss()
 	host.player_menu.dismiss()
 	host.grab = {}
@@ -50,7 +51,7 @@ func _on_library_chosen(uri: String, title: String) -> void:
 		var metadata := selection
 		for item in host.library_menu.video_queue(selection):
 			if item.uri == uri:
-				metadata = item.get("metadata", {})
+				metadata = item.get("metadata", {}).merged(selection, true)
 				break
 		host.playback_queue.custom = true
 		host.playback_queue.append([{"uri": uri, "title": title, "metadata": metadata}])
@@ -58,6 +59,7 @@ func _on_library_chosen(uri: String, title: String) -> void:
 		host.library_menu.status = "Added to playback queue"
 		host.library_menu.refresh()
 		return
+	host.library_menu.server_browser.cancel_queue_part_lookup()
 	host.library_menu.dismiss()
 	if host.player_menu:
 		host.player_menu.dismiss()
@@ -86,14 +88,14 @@ func _on_library_chosen(uri: String, title: String) -> void:
 		host.presentation_coordinator._show_player_menu()
 
 
-func _adjacent_video(direction: int, wrap: bool = false) -> Dictionary:
+func _adjacent_video(direction: int, wrap: bool = false, automatic: bool = false) -> Dictionary:
 	var host := _host_ref.get_ref() as Node3D
 	if not is_instance_valid(host):
 		return {}
 	if not host.video:
 		return {}
 	var part: Dictionary = host.video.adjacent_movie_part(direction)
-	if not part.is_empty():
+	if not part.is_empty() or (host.video.has_movie_parts() and not automatic):
 		return part
 	return host.playback_queue.adjacent(host.video.queue_entry_uri(), direction, wrap)
 
@@ -108,9 +110,50 @@ func _navigate_video(direction: int) -> void:
 	host.grab = {}
 	host.stick_controls.suspend()
 	host.menu_touched_ms = Time.get_ticks_msec()
-	host.video.open_library(str(item.uri), str(item.title), item.get("metadata", {}))
-	if host.player_menu and host.player_menu.visible:
-		host.player_menu.refresh()
+	_open_queue_item(host, item)
+
+
+func _open_queue_item(host: Node3D, item: Dictionary, from_start: bool = false) -> void:
+	var browser: RefCounted = host.library_menu.server_browser
+	browser.cancel_queue_part_lookup()
+	var current_uri: String = host.video.local_uri
+	var current_session: int = host.video.media.session_id
+	var metadata: Dictionary = item.get("metadata", {}).duplicate(true)
+	metadata.erase("start_ms")
+	var uri := str(item.uri)
+	var title := str(item.title)
+	var row := metadata.merged({"uri": uri, "title": title}, true)
+	if (
+		uri.begins_with("medialib://")
+		and str(row.get("movie_uri", "")).is_empty()
+		and host.video.history_enabled
+	):
+		row.movie_uri = host.video.recent_files.lookup(uri).get("movie_uri", "")
+	var ready := func(resolved: Dictionary) -> void:
+		if not is_instance_valid(host) or host.is_queued_for_deletion():
+			return
+		if host.video.local_uri != current_uri or host.video.media.session_id != current_session:
+			return
+		resolved = resolved.duplicate(true)
+		resolved.erase("start_ms")
+		var queued: Dictionary = host.playback_queue.find(uri)
+		if not queued.is_empty() and resolved.has("parts"):
+			resolved.queue_uri = uri
+		host.video.open_library(
+			str(resolved.get("uri", uri)), str(resolved.get("title", title)), resolved, from_start
+		)
+		var movie_uri := str(resolved.get("movie_uri", ""))
+		if (
+			not movie_uri.is_empty()
+			and not queued.is_empty()
+			and queued.metadata.get("movie_uri", "") != movie_uri
+		):
+			queued.metadata.movie_uri = movie_uri
+			_save_queue()
+		if host.player_menu and host.player_menu.visible:
+			host.player_menu.refresh()
+	if not browser.resolve_queue_parts(row, ready):
+		ready.call(metadata)
 
 
 func _queue_action(operation: String) -> void:
@@ -153,8 +196,7 @@ func _queue_action(operation: String) -> void:
 				if host.playback_queue.shuffle:
 					host.playback_queue.configure("queue_shuffle", true, str(item.uri))
 				host.player_menu = host.video_menu
-				host.video.requested_play = true
-				host.video.open_library(str(item.uri), str(item.title), item.get("metadata", {}))
+				_open_queue_item(host, item)
 			"remove":
 				host.playback_queue.remove(index)
 			"up":
@@ -187,15 +229,14 @@ func _advance_queue(session_id: int, uri: String) -> void:
 		return
 	if host.video.loop_enabled:
 		return
-	var item = _adjacent_video(1, host.playback_queue.loop)
+	if host.library_menu.server_browser.queue_part_lookup_pending():
+		return
+	var item = _adjacent_video(1, host.playback_queue.loop, true)
 	if item.is_empty():
 		_on_menu_action("stop")
 		return
 	# An automatic next entry starts at zero; manual navigation retains its resume policy.
-	host.video.requested_play = true
-	host.video.open_library(str(item.uri), str(item.title), item.get("metadata", {}), true)
-	if host.player_menu and host.player_menu.visible:
-		host.player_menu.refresh()
+	_open_queue_item(host, item, true)
 
 
 func _on_video_changed() -> void:
@@ -290,6 +331,7 @@ func _on_menu_action(operation: String) -> void:
 		"next_video":
 			_navigate_video(1)
 		"stop":
+			host.library_menu.server_browser.cancel_queue_part_lookup()
 			host.grab.clear()
 			host.trigger_taps.clear()
 			host.stick_controls.suspend()
@@ -354,7 +396,9 @@ func _on_player_setting(key: String, value: Variant) -> void:
 		"stereo_focus_mode", "stereo_focus":
 			host.video.set_stereo_focus(key, value)
 		"subtitle_below_screen":
-			host.video.set_subtitle_below_screen(bool(value))
+			if host.video.set_subtitle_below_screen(bool(value)):
+				host.settings.set_value("subtitles", "below_screen", bool(value))
+				host.settings.save(host.settings_path)
 		"dual_subtitles":
 			host.video.dual_subtitles.set_enabled(bool(value))
 		"subtitle_depth_mode", "subtitle_distance", "subtitle_position", "subtitle_direction", "subtitle_follow_view", "hdr_to_sdr":

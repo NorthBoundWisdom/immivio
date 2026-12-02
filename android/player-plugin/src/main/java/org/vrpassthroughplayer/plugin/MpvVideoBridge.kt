@@ -38,6 +38,7 @@ internal class MpvVideoBridge(
     private val hosts = ConcurrentHashMap.newKeySet<PlaybackHost>()
 
     @Volatile private var foreground = true
+    @Volatile private var resumePending = false
 
     @Volatile private var stopped = false
     private val freezePending = AtomicBoolean(false)
@@ -702,6 +703,12 @@ internal class MpvVideoBridge(
     }
 
     fun draw() {
+        if (resumePending) {
+            resumePending = false
+            foreground = true
+            refreshPlayback()
+        }
+        if (!foreground) return
         for (session in sessions.values) synchronized(session.lock) {
             try {
                 if (session.disposed.get()) {
@@ -851,8 +858,20 @@ internal class MpvVideoBridge(
                             .put("lifecycle_pauses", lifecyclePauses.get())
                             .put("audio_focus_interruptions", audioFocusInterruptions.get()),
                     )
-                    if (status.optString("state") == "failed" || status.optBoolean("render_failed"))
-                        error(status.optString("error") + " " + status.optString("render_error"))
+                    if (
+                        status.optString("state") == "failed" || status.optBoolean("render_failed")
+                    ) {
+                        val reason =
+                            status.optString("error") + " " + status.optString("render_error")
+                        val code =
+                            when {
+                                reason.contains("decoder produced no video frame") ->
+                                    "MPV_DECODER_NO_FRAME"
+                                status.optBoolean("render_failed") -> "MPV_VIDEO_OUTPUT_INTERRUPTED"
+                                else -> "MPV_FRAME_PIPELINE_FAILED"
+                            }
+                        fail(session, code, IllegalStateException(reason))
+                    }
                 }
             } catch (failure: Throwable) {
                 fail(session, "MPV_FRAME_PIPELINE_FAILED", failure)
@@ -1398,7 +1417,10 @@ internal class MpvVideoBridge(
                                     if (!capacity.optBoolean("size_supported"))
                                         "; hardware advertises max width ${capacity.optInt("max_width")} and max height ${capacity.optInt("max_height")} (independent limits)"
                                     else
-                                        "; hardware does not advertise this size at ${video.fps} fps"
+                                        "; hardware does not advertise this size at ${video.fps} fps" +
+                                            if (capacity.has("max_fps_at_size"))
+                                                " (maximum ${capacity.getDouble("max_fps_at_size")} fps at this size)"
+                                            else ""
                         }
                 }
             }
@@ -1419,6 +1441,7 @@ internal class MpvVideoBridge(
 
     fun pause() {
         lifecyclePauses.incrementAndGet()
+        resumePending = false
         foreground = false
         hosts.forEach {
             if (it.handle > 0)
@@ -1431,8 +1454,8 @@ internal class MpvVideoBridge(
     }
 
     fun resume() {
-        foreground = true
-        refreshPlayback()
+        // Wait for the first Godot draw with an EGL context before resuming playback.
+        resumePending = true
     }
 
     fun contextCreated() {

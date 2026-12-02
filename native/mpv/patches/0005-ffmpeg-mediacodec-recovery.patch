@@ -1,0 +1,121 @@
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -31,6 +31,7 @@
+ #include "libavutil/opt.h"
+ #include "libavutil/intreadwrite.h"
+ #include "libavutil/pixfmt.h"
++#include "libavutil/time.h"
+ #include "libavutil/internal.h"
+ 
+ #include "avcodec.h"
+@@ -61,7 +62,56 @@
+     // Ref. MediaFormat KEY_OPERATING_RATE
+     int operating_rate;
+     int priority;
++    int hevc_max_tid;
++    int stalled;
+ } MediaCodecContext;
++
++/* MediaCodec ignores AVCodecContext.skip_frame. Drop only complete Annex B
++ * access units containing non-reference pictures and no decoder metadata. */
++static int skip_nonref_packet(AVCodecContext *avctx, MediaCodecContext *s,
++                              const AVPacket *pkt)
++{
++    const uint8_t *p, *end;
++    int hevc = avctx->codec_id == AV_CODEC_ID_HEVC;
++    int picture = 0, safe = !(pkt->flags & AV_PKT_FLAG_KEY);
++
++    if (!pkt->data || (!hevc && avctx->codec_id != AV_CODEC_ID_H264))
++        return 0;
++    if (!hevc && (!safe || avctx->skip_frame < AVDISCARD_NONREF))
++        return 0;
++
++    p = pkt->data;
++    end = p + pkt->size;
++    while (end - p >= 4) {
++        if (p[0] || p[1] || p[2] != 1) {
++            p++;
++            continue;
++        }
++        p += 3;
++        if (hevc) {
++            int type, layer, tid;
++            if (end - p < 2 || (p[0] & 0x80))
++                return 0;
++            type = (p[0] >> 1) & 0x3f;
++            layer = ((p[0] & 1) << 5) | (p[1] >> 3);
++            tid = (p[1] & 7) - 1;
++            if (!layer && type == 33 && end - p >= 3)
++                s->hevc_max_tid = (p[2] >> 1) & 7;
++            if (!layer && type <= 8 && !(type & 1) &&
++                tid >= 0 && tid == s->hevc_max_tid)
++                picture = 1;
++            else if (layer || type != 35)
++                safe = 0;
++        } else {
++            int type = p[0] & 0x1f;
++            if (type == 1 && !(p[0] & 0xe0))
++                picture = 1;
++            else if (type != 9)
++                return 0;
++        }
++    }
++    return safe && picture && avctx->skip_frame >= AVDISCARD_NONREF;
++}
+ 
+ static av_cold int mediacodec_decode_close(AVCodecContext *avctx)
+ {
+@@ -499,6 +549,7 @@
+ {
+     MediaCodecContext *s = avctx->priv_data;
+     int ret = mediacodec_decode_init_once(avctx);
++    s->hevc_max_tid = -1;
+     if (ret < 0 && avctx->codec_type == AVMEDIA_TYPE_VIDEO &&
+         (s->priority >= 0 || s->operating_rate > 0)) {
+         av_log(avctx, AV_LOG_WARNING, "MediaCodec hints rejected; retrying without hints\n");
+@@ -513,6 +564,10 @@
+     MediaCodecContext *s = avctx->priv_data;
+     int ret;
+     ssize_t index;
++    int64_t stall_start = 0;
++
++    if (s->stalled)
++        return AVERROR_EXTERNAL;
+ 
+     /* In delay_flush mode, wait until the user has released or rendered
+        all retained frames. */
+@@ -541,11 +596,22 @@
+                  * return EAGAIN, which violate the design.
+                  */
+                 if (ff_AMediaCodec_infoTryAgainLater(s->ctx->codec, index) &&
+-                    ret == AVERROR(EAGAIN))
++                    ret == AVERROR(EAGAIN)) {
++                    int64_t now = av_gettime_relative();
++                    if (!stall_start) {
++                        stall_start = now;
++                    } else if (now - stall_start >= INT64_C(3000000)) {
++                        av_log(avctx, AV_LOG_ERROR,
++                               "MediaCodec stalled with all input buffers queued\n");
++                        s->stalled = 1;
++                        return AVERROR_EXTERNAL;
++                    }
+                     continue;
++                }
+                 return ret;
+             }
+             s->ctx->current_input_buffer = index;
++            stall_start = 0;
+         }
+ 
+         /* try to flush any buffered packet data */
+@@ -575,6 +641,10 @@
+ 
+         /* fetch new packet or eof */
+         ret = ff_decode_get_packet(avctx, &s->buffered_pkt);
++        if (ret >= 0 && skip_nonref_packet(avctx, s, &s->buffered_pkt)) {
++            av_packet_unref(&s->buffered_pkt);
++            continue;
++        }
+         if (ret == AVERROR_EOF) {
+             AVPacket null_pkt = { 0 };
+             ret = ff_mediacodec_dec_send(avctx, s->ctx, &null_pkt, true);

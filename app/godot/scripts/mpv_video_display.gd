@@ -129,6 +129,8 @@ var subtitle_size := 1.0:
 		subtitle_size = clampf(value, 0.5, 2.0) if is_finite(value) else 1.0
 const SUBTITLE_BELOW_GAP := 0.02  # Fixed metres, independent of screen size/distance.
 var subtitle_below_screen := false
+var subtitle_below_default := false
+var _upright_bitmap_quad := QuadMesh.new()
 var subtitle_flat_position := 0.0:
 	set(value):
 		subtitle_flat_position = clampf(value, 0.0, 1.0) if is_finite(value) else 0.0
@@ -185,6 +187,8 @@ var _pending_revision: Dictionary = {}
 var _fixture := -1
 var _recover := false
 var _recover_ms := 0
+var _interruption_retried := false
+var _software_output := false
 var _waiting_first := false
 var _thumbnail_busy := false
 var _thumbnail_sequence := 0
@@ -430,6 +434,10 @@ func queue_entry_uri() -> String:
 	return str(_bookmark_metadata.get("queue_uri", local_uri))
 
 
+func has_movie_parts() -> bool:
+	return _bookmark_metadata.get("parts", []).size() > 1
+
+
 func adjacent_movie_part(direction: int) -> Dictionary:
 	var parts: Array = _bookmark_metadata.get("parts", [])
 	var index := int(_bookmark_metadata.get("part_index", -1)) + direction
@@ -439,7 +447,14 @@ func adjacent_movie_part(direction: int) -> Dictionary:
 	return {
 		"uri": part.uri,
 		"title": part.title,
-		"metadata": part.merged({"parts": parts, "queue_uri": queue_entry_uri()})
+		"metadata":
+		part.merged(
+			{
+				"parts": parts,
+				"queue_uri": queue_entry_uri(),
+				"movie_uri": _bookmark_metadata.get("movie_uri", "")
+			}
+		)
 	}
 
 
@@ -526,7 +541,8 @@ func open_local(
 	restore_mode: bool = true,
 	basename: String = "",
 	metadata: Dictionary = {},
-	shader_only: bool = false
+	shader_only: bool = false,
+	software: bool = false
 ) -> bool:
 	if diagnostics:
 		diagnostics.open_requested(start_ms)
@@ -536,7 +552,10 @@ func open_local(
 		return false
 	cancel_pending_open()
 	close_video()
-	force_shader_output = shader_only
+	_recover = false
+	_interruption_retried = false
+	_software_output = software
+	force_shader_output = shader_only or software
 	playback_error_detail = ""
 	# Alpha-packed and Alpha-wanted files say so in their names (PTMediaServer / DeoVR markers).
 	_layout_basename = (
@@ -570,7 +589,16 @@ func open_local(
 	autofocus.reset()
 	caption_focus.reset()
 	subtitle_below_screen = (
-		bool(saved_sync.get("subtitle_below_screen", false)) if history_enabled else false
+		bool(saved_sync.get("subtitle_below_screen", subtitle_below_default))
+		if history_enabled
+		else subtitle_below_default
+	)
+	if _next_layout_override.has("subtitle_below_screen"):
+		subtitle_below_screen = bool(saved_sync.subtitle_below_screen)
+	flat_quarter_turns = (
+		int(saved_sync.get("flat_quarter_turns", 0))
+		if history_enabled or not _next_layout_override.is_empty()
+		else 0
 	)
 	subtitle_encodings = saved_sync.get("subtitle_encodings", {}).duplicate(true)
 	if PlatformMethods.supports(platform, "configure_subtitle_encodings"):
@@ -660,6 +688,14 @@ func open_local(
 	_stereo_detection.begin(_auto_stereo)
 	display_name = title
 	_bookmark_metadata = metadata.duplicate(true)
+	if not _bookmark_metadata.has("movie_uri"):
+		var seen_movie: Variant = recent_files.lookup(uri).get("movie_uri", "")
+		if (
+			history_enabled
+			and seen_movie is String
+			and RecentFiles.valid_movie_reference(uri, seen_movie)
+		):
+			_bookmark_metadata.movie_uri = seen_movie
 	if not basename.is_empty():
 		_bookmark_metadata.basename = basename
 	if str(_bookmark_metadata.get("basename", "")).is_empty():
@@ -679,6 +715,8 @@ func open_local(
 		and PlatformMethods.supports(platform, "open_mpv_video_surface")
 	)
 	var method := "open_mpv_video_surface" if surface_requested else "open_mpv_video"
+	if software and PlatformMethods.supports(platform, "open_mpv_video_software"):
+		method = "open_mpv_video_software"
 	var id: int = platform.call(
 		method,
 		uri,
@@ -850,7 +888,12 @@ func _record_history(force: bool = false) -> void:
 	if position_ms < 0:
 		return
 	if not _history_started:
-		if not recent_files.opened(local_uri, display_name, _file_permission_persisted):
+		if not recent_files.opened(
+			local_uri,
+			display_name,
+			_file_permission_persisted,
+			str(_bookmark_metadata.get("movie_uri", ""))
+		):
 			return
 		_history_started = true
 		recent_files.set_cover(local_uri, _library_cover)
@@ -1240,10 +1283,16 @@ func _retry_surface_fallback() -> void:
 	# A route failure is retried by tick() using the current binding and settings.
 
 
-func _fallback_from_surface(uri: String, session_id: int) -> void:
+func _fallback_from_surface(
+	uri: String,
+	session_id: int,
+	resume_ms: int = -1,
+	software: bool = false,
+	interruption: bool = false
+) -> void:
 	if uri.is_empty() or local_uri != uri or media.session_id != session_id:
 		return
-	if layer_controller and not layer_controller.session_running():
+	if not interruption and layer_controller and not layer_controller.session_running():
 		_fallback_queued = false
 		_fallback_pending = true
 		return
@@ -1252,7 +1301,7 @@ func _fallback_from_surface(uri: String, session_id: int) -> void:
 	var metadata := _bookmark_metadata.duplicate(true)
 	var alpha := packed_alpha
 	var alpha_forced := packed_alpha_forced
-	var position := control.display_position_ms()
+	var position := resume_ms if resume_ms >= 0 else control.display_position_ms()
 	var playing := requested_play
 	var remember := _remember_file
 	var permission := _file_permission_persisted
@@ -1278,6 +1327,7 @@ func _fallback_from_surface(uri: String, session_id: int) -> void:
 		"stereo_focus_mode": stereo_focus_mode,
 		"stereo_focus": stereo_focus,
 		"subtitle_below_screen": subtitle_below_screen,
+		"flat_quarter_turns": flat_quarter_turns,
 		"live_color_grade": color_grade.snapshot(),
 		"live_color_grade_changed": _color_grade_changed
 	}
@@ -1286,9 +1336,10 @@ func _fallback_from_surface(uri: String, session_id: int) -> void:
 	_next_layout_override = snapshot.duplicate(true)
 	var saved_seek_mode := seek_mode
 	seek_mode = SeekPolicy.EXACT
-	var reopened := open_local(uri, title, position, false, basename, metadata, true)
+	var reopened := open_local(uri, title, position, false, basename, metadata, true, software)
 	seek_mode = saved_seek_mode
 	if reopened:
+		_interruption_retried = interruption
 		packed_alpha = alpha
 		packed_alpha_forced = alpha_forced
 		_remember_file = remember
@@ -1990,12 +2041,27 @@ func set_subtitle_below_screen(value: bool) -> bool:
 	if geometry != Geometry.Geometry.FLAT or not media.accepts(media.session_id):
 		return false
 	subtitle_below_screen = value
+	subtitle_below_default = value
 	if history_enabled:
 		_remember_mode()
 	if caption and caption.visible:
 		_place_caption()
 	changed.emit()
 	return true
+
+
+func rotate_flat_picture(direction: int) -> void:
+	if geometry != Geometry.Geometry.FLAT or not media.accepts(media.session_id):
+		return
+	flat_quarter_turns = posmod(flat_quarter_turns + direction, 4)
+	_apply_geometry()
+	if history_enabled:
+		_remember_mode()
+	changed.emit()
+
+
+func flat_caption_extent() -> Vector2:
+	return Vector2(_flat.size.y, _flat.size.x) if flat_quarter_turns % 2 == 1 else _flat.size
 
 
 func _place_caption_below(pose: Transform3D) -> void:
@@ -2033,19 +2099,20 @@ func _place_caption() -> void:
 		caption.outline_size = maxi(2, roundi(8 * subtitle_size))
 		var pixel_size := 0.0016 * screen_scale
 		caption.pixel_size = pixel_size
-		var margin := minf(0.06 * screen_scale, _flat.size.y * 0.1)
+		var extent := flat_caption_extent()
+		var margin := minf(0.06 * screen_scale, extent.y * 0.1)
 		# Include the actual multiline text height in the usable travel range.
-		caption.width = _flat.size.x * 0.9 / pixel_size
+		caption.width = extent.x * 0.9 / pixel_size
 		caption.vertical_alignment = (
 			VERTICAL_ALIGNMENT_TOP if subtitle_below_screen else VERTICAL_ALIGNMENT_BOTTOM
 		)
-		var available_height := maxf(0.001, _flat.size.y - 2 * margin)
+		var available_height := maxf(0.001, extent.y - 2 * margin)
 		var fit := minf(1.0, available_height / maxf(0.001, caption.get_aabb().size.y))
 		caption.pixel_size = pixel_size * fit
 		var text_height := caption.get_aabb().size.y
 		var y := lerpf(
-			-_flat.size.y * 0.5 + margin,
-			_flat.size.y * 0.5 - margin - maxf(0.064 * subtitle_size * screen_scale, text_height),
+			-extent.y * 0.5 + margin,
+			extent.y * 0.5 - margin - maxf(0.064 * subtitle_size * screen_scale, text_height),
 			subtitle_flat_position
 		)
 		var anchor := pose * Vector3(0, y, 0.01)
@@ -2606,14 +2673,17 @@ func _remember_mode() -> void:
 	if history_enabled:
 		mode["stereo_focus_mode"] = stereo_focus_mode
 		mode["stereo_focus"] = stereo_focus
-		mode["subtitle_below_screen"] = subtitle_below_screen
+		if subtitle_below_screen != subtitle_below_default:
+			mode["subtitle_below_screen"] = subtitle_below_screen
+		mode["flat_quarter_turns"] = flat_quarter_turns
 	else:
 		# Other allowed mode changes must not persist this private session's preference.
 		for key in ["stereo_focus_mode", "stereo_focus"]:
 			if previous.has(key):
 				mode[key] = previous[key]
-		if previous.has("subtitle_below_screen"):
-			mode["subtitle_below_screen"] = previous.subtitle_below_screen
+		for key in ["subtitle_below_screen", "flat_quarter_turns"]:
+			if previous.has(key):
+				mode[key] = previous[key]
 	if not _track_choices.is_empty():
 		mode["track_choices"] = _track_choices.duplicate(true)
 	if mode_memory.remember(local_uri, mode) and not mode_memory.save():
@@ -2823,15 +2893,49 @@ func _on_error(id: int, payload: String) -> void:
 		else "MPV playback failed"
 	)
 	playback_error_detail = str(report.get("message", "")) if report is Dictionary else ""
+	if report is Dictionary:
+		var decoder: Dictionary = report.get("decoder", {})
+		var source: Dictionary = report.get("video", {})
+		if (
+			decoder.get("hardware", false)
+			and decoder.get("size_supported", false)
+			and not decoder.get("rate_supported", true)
+		):
+			var fps := float(source.get("fps", 0.0))
+			var maximum := float(decoder.get("max_fps_at_size", 0.0))
+			var translate := preload("res://scripts/i18n.gd")
+			playback_error_detail = (
+				(
+					translate.t(
+						"Video is %.2f fps. Hardware decoding at this size supports up to %.2f fps."
+					)
+					% [fps, maximum]
+				)
+				if maximum > 0
+				else translate.t(
+					"The video frame rate exceeds the hardware decoder limit at this size."
+				)
+			)
 	media.state = "failed"
 	_freeze_request = 0
 	_pending_revision = {}
 	_seek_freeze_failed = false
 	_waiting_first = false
-	control.reject()
 	_clear_subtitle_text()
-	_recover = media.error == "MPV_GL_CONTEXT_RECREATED"
-	_recover_ms = control.observed_position_ms
+	_recover = (
+		(
+			media.error in ["MPV_GL_CONTEXT_RECREATED", "MPV_VIDEO_OUTPUT_INTERRUPTED"]
+			and not _interruption_retried
+		)
+		or (
+			media.error == "MPV_DECODER_NO_FRAME"
+			and not _software_output
+			and PlatformMethods.supports(platform, "open_mpv_video_software")
+		)
+	)
+	_recover = _recover and not local_uri.begins_with("externalvideo://")
+	_recover_ms = maxi(0, control.display_position_ms())
+	control.reject()
 	_unbind()
 	Log.record("mpv_error", {"session_id": id, "report": report})
 	if diagnostics:
@@ -2847,39 +2951,16 @@ func _on_detach(id: int, _payload: String) -> void:
 func _on_released(id: int, _payload: String) -> void:
 	if id == media.session_id and _recover:
 		_recover = false
-		call_deferred(
-			"_reopen_after_context_loss", local_uri, display_name, _recover_ms, _remember_file
-		)
+		call_deferred("_reopen_after_context_loss", local_uri, id, _recover_ms, media.error)
 	if diagnostics:
 		diagnostics.write_report()
 
 
-func _reopen_after_context_loss(
-	uri: String, title: String, position_ms: int, remember_file: bool
-) -> void:
-	# Retain live user choices even if the last disk save failed.
-	var persisted := _file_permission_persisted
-	var eye := viewing_eye
-	var alignment := Vector2(stereo_horizontal, stereo_vertical)
-	var adjustment := Vector3(view_horizontal, view_vertical, view_zoom)
-	var live_grade := color_grade.snapshot()
-	var grade_changed := _color_grade_changed
-	if open_local(uri, title, position_ms, false):
-		_remember_file = remember_file
-		_file_permission_persisted = persisted
-		viewing_eye = eye
-		stereo_horizontal = alignment.x
-		stereo_vertical = alignment.y
-		view_horizontal = adjustment.x
-		view_vertical = adjustment.y
-		view_zoom = adjustment.z
-		_immersive_dirty = true
-		color_grade.restore(live_grade)
-		color_grade.apply(material)
-		_color_grade_changed = grade_changed
-		_apply_stereo_view()
-		if geometry != Geometry.Geometry.FLAT:
-			_center_on_view()
+func _reopen_after_context_loss(uri: String, id: int, position_ms: int, error: String) -> void:
+	if uri.is_empty() or uri != local_uri or id != media.session_id:
+		return
+	var software := _software_output or error == "MPV_DECODER_NO_FRAME"
+	_fallback_from_surface(uri, id, position_ms, software, true)
 
 
 func _source_size() -> Vector2:
@@ -2967,7 +3048,11 @@ func _sync_subtitle_surface() -> void:
 	if not _subtitle_surface or not material:
 		return
 	var bitmap := _sync_bitmap_surface()
-	var separate := layer_shown or not is_zero_approx(screen_rotation)
+	var separate := (
+		layer_shown
+		or not is_zero_approx(screen_rotation)
+		or (geometry == Geometry.Geometry.FLAT and flat_quarter_turns != 0)
+	)
 	material.set_shader_parameter("separate_subtitles", separate)
 	_subtitle_surface.visible = (
 		panel.visible
@@ -2975,7 +3060,11 @@ func _sync_subtitle_surface() -> void:
 	)
 	if not _subtitle_surface.visible:
 		return
-	_subtitle_surface.mesh = panel.mesh
+	if bitmap and geometry == Geometry.Geometry.FLAT and flat_quarter_turns != 0:
+		_upright_bitmap_quad.size = flat_caption_extent()
+		_subtitle_surface.mesh = _upright_bitmap_quad
+	else:
+		_subtitle_surface.mesh = panel.mesh
 	_subtitle_surface.global_transform = subtitle_transform()
 	for key in [
 		"subtitle_opacity",

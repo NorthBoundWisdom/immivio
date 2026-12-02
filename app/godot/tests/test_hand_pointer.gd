@@ -41,6 +41,31 @@ class Viewer:
 		turned += Vector2(yaw, pitch)
 
 
+func held_controller_vectors() -> void:
+	var action := XRPositionalTracker.new()
+	action.profile = "/interaction_profiles/bytedance/pico4_controller"
+	var grip := Transform3D(Basis.IDENTITY, Vector3(0.25, 1.0, -0.1))
+	action.set_pose("grip", grip, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
+	var hand := XRHandTracker.new()
+	hand.has_tracking_data = true
+	hand.set_hand_joint_flags(XRHandTracker.HAND_JOINT_PALM, Hand.POSITION_FLAGS)
+	hand.set_hand_joint_transform(XRHandTracker.HAND_JOINT_PALM, grip.translated(Vector3.UP * 0.04))
+	check(Hand.holds_controller(action, hand), "A still tracked controller owns a nearby palm")
+	hand.set_hand_joint_transform(XRHandTracker.HAND_JOINT_PALM, grip.translated(Vector3.UP * 0.18))
+	check(not Hand.holds_controller(action, hand), "A free hand keeps its gesture and pinch input")
+	hand.set_hand_joint_transform(XRHandTracker.HAND_JOINT_PALM, grip)
+	action.set_pose("grip", grip, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_LOW)
+	check(
+		not Hand.holds_controller(action, hand), "A low-confidence grip cannot take optical input"
+	)
+	action.set_pose("grip", grip, Vector3.ZERO, Vector3.ZERO, XRPose.XR_TRACKING_CONFIDENCE_HIGH)
+	action.profile = "/interaction_profiles/ext/hand_interaction_ext"
+	check(
+		not Hand.holds_controller(action, hand),
+		"An emulated hand interaction profile cannot take optical input"
+	)
+
+
 func check(ok: bool, label: String) -> void:
 	checks += 1
 	if not ok:
@@ -103,6 +128,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	held_controller_vectors()
 	check_runtime_input()
 	var pointer := Hand.new()
 	check(not settle(pointer, sample(0.1)).pressed, "Already pinched on acquisition does not click")

@@ -108,10 +108,11 @@ func update_visibility(
 		var tracker := (
 			XRServer.get_tracker("/user/hand_tracker/" + hand.trim_suffix("_hand")) as XRHandTracker
 		)
-		var optical := HandInput.is_optical(tracker)
-		entry.hand_gate.visible = focused and optical
 		# Hand interaction profiles can keep supplying a grip without tracked joints.
 		var action_tracker := XRServer.get_tracker(hand) as XRPositionalTracker
+		var held := HandInput.holds_controller(action_tracker, tracker)
+		var optical := HandInput.is_optical(tracker) and not held
+		entry.hand_gate.visible = focused and optical
 		var tracked := (
 			focused
 			and not optical
@@ -120,7 +121,7 @@ func update_visibility(
 		)
 		var pose: Transform3D = entry.grip.transform
 		var moved := _controller_moved(entry.rest_pose, pose)
-		if not tracked or not playback or interacting or moved:
+		if not tracked or not playback or interacting or moved or held:
 			entry.idle_seconds = 0.0
 			entry.rest_pose = pose if tracked else null
 		else:

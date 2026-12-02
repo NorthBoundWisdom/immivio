@@ -213,6 +213,16 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         return id
     }
 
+    private val keyboard = SystemKeyboardDraft { activity }
+
+    @UsedByGodot
+    fun system_keyboard_open(text: String, limit: Int, url: Boolean): Int =
+        if (closed.get()) 0 else keyboard.open(text, limit, url)
+
+    @UsedByGodot fun system_keyboard_read(id: Int): String = keyboard.read(id)
+
+    @UsedByGodot fun system_keyboard_close(id: Int) = keyboard.close(id)
+
     @UsedByGodot
     fun pick_local_subtitle(): Int {
         if (closed.get()) return -1
@@ -500,6 +510,29 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
                 startMs,
                 stereo,
                 vulkan,
+                topBottom = topBottom,
+                exactSeek = exactSeek,
+            )
+        }
+
+    @UsedByGodot
+    fun open_mpv_video_software(
+        uri: String,
+        startMs: Int,
+        stereo: Boolean,
+        vulkan: Boolean,
+        topBottom: Boolean,
+        exactSeek: Boolean,
+    ): Int =
+        if (closed.get()) -1
+        else {
+            thumbnails.cancel()
+            mpv.open(
+                uri,
+                startMs,
+                stereo,
+                vulkan,
+                hardware = false,
                 topBottom = topBottom,
                 exactSeek = exactSeek,
             )
@@ -864,6 +897,7 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
 
     private fun close() {
         if (closed.compareAndSet(false, true)) {
+            keyboard.close()
             thumbnails.close()
             Handler(Looper.getMainLooper()).post {
                 presenceMonitor?.close()

@@ -1,5 +1,6 @@
 extends SceneTree
 const Menu := preload("res://scripts/player_menu.gd")
+const Popups := preload("res://scripts/playback_popups.gd")
 const Surface := preload("res://scripts/xr_menu_compositor.gd")
 var failures: Array[String] = []
 var checks := 0
@@ -30,6 +31,40 @@ func transport_ids(menu: Node3D) -> Array:
 		seek.node.instance_id,
 		play.node.instance_id
 	]
+
+
+func _check_screen_layout_buttons(menu: Node3D) -> void:
+	var expected := {
+		Popups.SCREEN_SAVE_DEFAULT: ["screen_save_default", true],
+		Popups.SCREEN_GRID: ["screen_grid", true],
+		Popups.ROTATE_LEFT: ["flat_quarter_turn", -1],
+		Popups.ROTATE_RIGHT: ["flat_quarter_turn", 1]
+	}
+	var buttons: Array = menu.controls_snapshot().filter(
+		func(button): return expected.has(button.target)
+	)
+	check(
+		buttons.size() == expected.size(), "Screen layout shows both utility and rotation buttons"
+	)
+	var adjustments := []
+	var record := func(key, value): adjustments.append([key, value])
+	menu.adjustment_requested.connect(record)
+	for index in buttons.size():
+		var button: Dictionary = buttons[index]
+		for other in range(index + 1, buttons.size()):
+			check(
+				not button.rect.intersects(buttons[other].rect),
+				"Screen layout button hitboxes do not overlap"
+			)
+		var normal: Vector3 = menu.global_basis.z.normalized()
+		var origin: Vector3 = button.node.global_position + normal * 0.5
+		menu.press_pointer("right_hand", origin, -normal, true)
+		menu.release_pointer("right_hand", origin, -normal, true)
+		check(
+			adjustments.size() == index + 1 and adjustments.back() == expected[button.target],
+			"Each screen layout button dispatches its own action"
+		)
+	menu.adjustment_requested.disconnect(record)
 
 
 func _run() -> void:
@@ -100,6 +135,8 @@ func _run() -> void:
 				continue
 			var metadata: Dictionary = surface._capture_metadata(Surface.capture_pose(menu))
 			menu.test_activate(target)
+			if target == Menu.QUICK_SCREEN:
+				_check_screen_layout_buttons(menu)
 			menu.position.x += .0007
 			check(
 				transport_ids(menu) == original,

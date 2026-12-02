@@ -287,6 +287,8 @@ struct Source final {
   RenderFrame final_ticket{}; // frames_mutex; resolved by a retained
                               // render after core EOF
   std::atomic<bool> awaiting_seek_event{false};
+  std::atomic<bool> seek_retry_armed{false}, seek_render_failed{false};
+  std::atomic<uint64_t> seek_frame_retries{0};
   bool desired_play = false, playing_dirty = false;
   double desired_speed = 1.0;
   bool speed_dirty = false; // commands_mutex; last request wins
@@ -725,6 +727,7 @@ struct Source final {
       option("sub-visibility", "no");
       option("secondary-sub-visibility", "no");
       option("secondary-sid", "no");
+      option("framedrop", "decoder+vo");
       option("interpolation", "no");
       option("dither", "no");
       option("scale", "bilinear");
@@ -819,6 +822,9 @@ struct Source final {
       bool loaded = false;
       auto format_deadline = std::chrono::steady_clock::time_point::max();
       auto next_snapshot = std::chrono::steady_clock::now();
+      int64_t retry_position_ms = -1;
+      bool retry_exact = true;
+      bool retried_active_seek = false;
       while (!closing.load() && !render_failed.load()) {
 #ifndef NDEBUG
         if (debug_seek_trace) {
@@ -956,8 +962,25 @@ struct Source final {
               subtitle_command_applied = std::max(subtitle_command_applied, subtitle_command);
               next_snapshot = std::chrono::steady_clock::now();
             });
+        const auto restart = seek_restart_at_us.load();
+        const bool missing_seek_frame =
+            epoch_floor.load() > last_epoch.load() &&
+            (seek_render_failed.load() || (restart >= 0 && startup_us() - restart >= 2000000));
+        const bool retrying = seek < 0 && missing_seek_frame && seek_retry_armed.exchange(false);
+        if (retrying) {
+          seek = retry_position_ms;
+          seek_exact = retry_exact;
+          seek_frame_retries.fetch_add(1);
+        }
         if (seek >= 0) {
           ActiveFlag seeking(seek_in_progress);
+          retried_active_seek = retrying;
+          seek_render_failed.store(false);
+          if (!retrying) {
+            retry_position_ms = seek;
+            retry_exact = seek_exact;
+            seek_retry_armed.store(!layer_surface && hardware);
+          }
           seek_requested_at_us.store(startup_us());
           seek_event_at_us.store(-1);
           seek_restart_at_us.store(-1);
@@ -1136,16 +1159,19 @@ struct Source final {
           // retirement.
         }
         if (std::chrono::steady_clock::now() >= next_snapshot) {
-          if (loaded && dimensions.load() == 0) {
+          if (loaded && dimensions.load() == 0)
             format(core);
-            require(dimensions.load() != 0 || std::chrono::steady_clock::now() < format_deadline,
-                    "MPV video output format did not become ready within 15 "
-                    "seconds");
-          }
           // Synchronous property reads before FILE_LOADED can wait for the very
           // on_preloaded hook this client still has to consume. Drain events first.
           if (loaded)
             snapshot(core);
+          if (loaded && last_epoch.load() == 0 &&
+              std::chrono::steady_clock::now() >= format_deadline)
+            throw std::runtime_error("MPV decoder produced no video frame");
+          if (retried_active_seek && epoch_floor.load() > last_epoch.load() &&
+              seek_command_returned_at_us.load() >= 0 &&
+              startup_us() - seek_command_returned_at_us.load() >= 15000000)
+            throw std::runtime_error("MPV decoder produced no video frame after seek");
           next_snapshot = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
         }
       }
@@ -1350,7 +1376,8 @@ struct Source final {
 #ifndef NDEBUG
         stepping = debug_step_active.load();
 #endif
-        if (cap > 0 && !forced && !final_render && !stepping) {
+        const bool waiting_seek_frame = last_epoch.load() < epoch_floor.load();
+        if (cap > 0 && !forced && !final_render && !stepping && !waiting_seek_frame) {
           mpv_render_frame_info info{};
           checked(mpv_render_context_get_info(renderer, {MPV_RENDER_PARAM_NEXT_FRAME_INFO, &info}),
                   "MPV cadence frame info");
@@ -1473,7 +1500,7 @@ struct Source final {
         }
         needs_frame = false;
         if (!target) {
-          if (final_render || ((playback_paused.load() || forced))) {
+          if (final_render || waiting_seek_frame || playback_paused.load() || forced) {
             // A paused seek/redraw can be the only frame that will arrive. Keep
             // it pending until storage is ready instead of dropping it and
             // stalling.
@@ -1564,6 +1591,12 @@ struct Source final {
           ticket.crop_y1 = height;
           if (dolby_profile5.load())
             dolby_frames.fetch_add(1);
+        }
+        if (render_result == MPV_ERROR_GENERIC && waiting_seek_frame && seek_retry_armed.load()) {
+          std::lock_guard<std::mutex> lock(frames_mutex);
+          target->phase = Phase::free;
+          seek_render_failed.store(true);
+          continue;
         }
         checked(render_result, "MPV immutable color render");
         rendered.fetch_add(1);
@@ -1882,6 +1915,7 @@ struct Source final {
            ",\"done\":" + (done.load() ? "true" : "false") +
            ",\"render_failed\":" + (render_failed.load() ? "true" : "false") +
            ",\"closing\":" + (closing.load() ? "true" : "false") +
+           ",\"seek_frame_retries\":" + std::to_string(seek_frame_retries.load()) +
            ",\"rendered\":" + std::to_string(rendered.load()) +
            ",\"published\":" + std::to_string(published.load()) +
            ",\"render_call_count\":" + std::to_string(render_call_count.load()) +

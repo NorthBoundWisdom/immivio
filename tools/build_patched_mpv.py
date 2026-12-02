@@ -31,7 +31,7 @@ def recipe_inputs(root=ROOT):
             "tools/build_patched_mpv.py",
             lock["patch"],
             *lock.get("extra_patches", []),
-            *([lock["ffmpeg_patch"]] if lock.get("ffmpeg_patch") else []),
+            *lock.get("ffmpeg_patches", []),
             lock["clock_header"],
             "third_party/mpv/manifest.json",
         ]
@@ -167,9 +167,9 @@ def main():
             cwd=work / "mpv",
             check=True,
         )
-    if lock.get("ffmpeg_patch"):
+    for patch in lock.get("ffmpeg_patches", []):
         subprocess.run(
-            ["patch", "-p1", "--batch", "-i", ROOT / lock["ffmpeg_patch"]],
+            ["patch", "-p1", "--batch", "-i", ROOT / patch],
             cwd=work / "ffmpeg",
             check=True,
         )

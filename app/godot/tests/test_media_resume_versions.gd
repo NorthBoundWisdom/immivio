@@ -130,6 +130,66 @@ func _run() -> void:
 		)
 		assert(not menu.text_snapshot().contains("Original stream unavailable"))
 	i18n.use("en")
+	var second_part := {
+		"id": "disc2",
+		"uri": "medialib://srv/scene/disc2",
+		"title": "Film Disc 2",
+		"movie_uri": legacy,
+		"part_number": 2,
+		"position_ms": 17000
+	}
+	var first_part := {"id": "movie", "uri": legacy, "title": "Film Disc 1", "part_number": 1}
+	var movie := first_part.merged({"title": "Film", "parts": [first_part, second_part]}, true)
+	browser.view = "home"
+	browser.entries = [{"uri": "medialib://srv/scene/unrelated", "title": "Another film"}]
+	browser.choose({"scene": second_part, "resume": true})
+	var requests: Array = browser.pending.keys().filter(
+		func(id): return browser.pending[id].get("part_playback", false)
+	)
+	assert(requests.size() == 1 and platform.requests[requests[0]].scene_id == "movie")
+	platform.answer(requests[0], {"detail": movie})
+	assert(browser.view == "home", "The background lookup leaves the current library view intact")
+	assert(browser.selection.uri == second_part.uri and browser.selection.start_ms == 17000)
+	assert(browser.selection.part_index == 1 and browser.selection.parts[0].uri == legacy)
+	assert(browser.selection.parts.size() == 2, "Only the selected movie's parts are grouped")
+	menu.section = Menu.Section.RECENT
+	menu.set_playback_browser(true)
+	var before := platform.next
+	menu.test_choose({"uri": second_part.uri, "title": "Another cut", "position_ms": 19000})
+	assert(
+		platform.next == before,
+		"A known part can reopen after switching without waiting on the server"
+	)
+	assert(browser.selection.uri == second_part.uri and browser.selection.part_index == 1)
+	assert(browser.selection.start_ms == 19000)
+	# A pre-upgrade Jellyfin recent contains neither the original filename nor the multipart marker.
+	browser.server = {"id": "jf", "provider": "jellyfin"}
+	var old_entry := {
+		"uri": "medialib://jf/scene/movie", "title": "Feature film", "position_ms": 8123
+	}
+	menu.test_choose(old_entry)
+	assert(
+		(
+			platform.requests[platform.next].part_playback
+			and platform.requests[platform.next].server_id == "jf"
+		)
+	)
+	assert(
+		platform.requests[platform.next].scene_id == "movie",
+		"A different server may reuse the same item ID"
+	)
+	var jf_first := {"id": "movie", "uri": old_entry.uri, "title": "CD1", "part_number": 1}
+	var jf_second := {
+		"id": "disc2", "uri": "medialib://jf/scene/disc2", "title": "CD2", "part_number": 2
+	}
+	var jf_movie := jf_first.merged(
+		{"title": old_entry.title, "parts": [jf_first, jf_second]}, true
+	)
+	platform.answer(platform.next, {"detail": jf_movie})
+	assert(browser.selection.uri == old_entry.uri and browser.selection.start_ms == 8123)
+	assert(
+		browser.selection.parts[1].uri == jf_second.uri, "Legacy entries recover the server's parts"
+	)
 	browser.cancel()
 	menu.free()
 	platform.free()

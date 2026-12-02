@@ -503,32 +503,11 @@ internal class SmbLibrary(
         val path = rest.substringAfter('/')
         val folder = path.substringBeforeLast('/', "")
         if (folder.isEmpty() && !server.host.contains('/')) return emptyList()
-        val video = path.substringAfterLast('/')
-        val names =
-            connection(server).read { current ->
-                SmbFile(
-                        "smb://${server.host}/" + if (folder.isEmpty()) "" else "$folder/",
-                        current,
-                    )
-                    .use { it.list().toList() }
-            }
-        return SidecarSubtitles.select(video, names).mapNotNull { name ->
-            // One inaccessible subtitle must not hide other tracks or fail video playback.
-            runCatching {
-                SidecarSubtitles.Track(
-                    stream(
-                        "smb://$id/" +
-                            listOf(
-                                    folder,
-                                    name,
-                                )
-                                .filter(String::isNotEmpty)
-                                .joinToString("/")
-                    ),
-                    name,
-                )
-            }
-                .getOrNull()
+        val directory = "smb://${server.host}/" + if (folder.isEmpty()) "" else "$folder/"
+        return smbSubtitleTracks(path.substringAfterLast('/'), directory, connection(server)) {
+            source,
+            name ->
+            streams().publish(source, name)
         }
     }
 
@@ -539,38 +518,7 @@ internal class SmbLibrary(
         val path = rest.substringAfter('/')
         val url = "smb://${server.host}/$path"
         val connection = connection(server)
-        val size = connection.read { current -> SmbFile(url, current).use { it.length() } }
-        val source =
-            object : StreamSource {
-                override val size = size
-
-                override fun open(): StreamSource.Reader =
-                    SmbRecoveringReader(connection) { current ->
-                        val file = SmbFile(url, current)
-                        val reader =
-                            try {
-                                SmbRandomAccessFile(file, "r")
-                            } catch (error: Exception) {
-                                runCatching { file.close() }
-                                throw error
-                            }
-                        object : StreamSource.Reader {
-                            override fun read(offset: Long, buffer: ByteArray, length: Int): Int {
-                                reader.seek(offset)
-                                return reader.read(buffer, 0, length)
-                            }
-
-                            override fun close() {
-                                try {
-                                    reader.close()
-                                } finally {
-                                    file.close()
-                                }
-                            }
-                        }
-                    }
-            }
-        return streams().publish(source, path.substringAfterLast('/'))
+        return streams().publish(smbStreamSource(url, connection), path.substringAfterLast('/'))
     }
 
     /**
@@ -759,5 +707,63 @@ internal class SmbLibrary(
 
     companion object {
         private const val KEY = "quest_player_smb"
+    }
+}
+
+internal fun smbSubtitleTracks(
+    video: String,
+    directory: String,
+    connection: SmbConnection<CIFSContext>,
+    publish: (StreamSource, String) -> String,
+): List<SidecarSubtitles.Track> {
+    fun folder(path: String) = directory + if (path.isEmpty()) "" else "$path/"
+    val listed = mutableMapOf<String, List<String>>()
+    return SidecarSubtitles.forDirectoryVideo(
+        video,
+        list = { path ->
+            connection
+                .read { current ->
+                    SmbFile(folder(path), current).use { it.list().toList() }
+                }
+                .also { listed[path] = it }
+        },
+        isDirectory = { parent, name -> listed[parent].orEmpty().contains("$name/") },
+        open = { path, name ->
+            val source = smbStreamSource(folder(path) + name, connection)
+            if (source.size <= 0) null else SidecarSubtitles.Track(publish(source, name), name)
+        },
+    )
+}
+
+private fun smbStreamSource(url: String, connection: SmbConnection<CIFSContext>): StreamSource {
+    val size = connection.read { current -> SmbFile(url, current).use { it.length() } }
+    return object : StreamSource {
+        override val size = size
+
+        override fun open(): StreamSource.Reader =
+            SmbRecoveringReader(connection) { current ->
+                val file = SmbFile(url, current)
+                val reader =
+                    try {
+                        SmbRandomAccessFile(file, "r")
+                    } catch (error: Exception) {
+                        runCatching { file.close() }
+                        throw error
+                    }
+                object : StreamSource.Reader {
+                    override fun read(offset: Long, buffer: ByteArray, length: Int): Int {
+                        reader.seek(offset)
+                        return reader.read(buffer, 0, length)
+                    }
+
+                    override fun close() {
+                        try {
+                            reader.close()
+                        } finally {
+                            file.close()
+                        }
+                    }
+                }
+            }
     }
 }

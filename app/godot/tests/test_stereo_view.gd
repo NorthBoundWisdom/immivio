@@ -98,7 +98,9 @@ func _run() -> void:
 		),
 		"Eye selection and swap survive a fresh memory reader"
 	)
-	video._reopen_after_context_loss(video.local_uri, video.display_name, 2000, true)
+	video._reopen_after_context_loss(
+		video.local_uri, video.media.session_id, 2000, "MPV_GL_CONTEXT_RECREATED"
+	)
 	check(
 		video.viewing_eye == 2 and is_equal_approx(video.stereo_horizontal, 2.05),
 		"Graphics context recovery keeps current viewing choice"

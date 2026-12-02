@@ -38,6 +38,28 @@ static func is_hand_profile(tracker: XRPositionalTracker, allow_simple: bool = f
 	)
 
 
+## A tracked palm at a real controller's grip means that hand is holding it.
+static func holds_controller(action: XRPositionalTracker, optical: XRHandTracker) -> bool:
+	if action == null or is_hand_profile(action, true) or not is_optical(optical):
+		return false
+	if (
+		optical.get_hand_joint_flags(XRHandTracker.HAND_JOINT_PALM) & POSITION_FLAGS
+		!= POSITION_FLAGS
+	):
+		return false
+	var palm := optical.get_hand_joint_transform(XRHandTracker.HAND_JOINT_PALM).origin
+	for name in ["grip", "aim"]:
+		if action.has_pose(name):
+			var pose := action.get_pose(name)
+			if (
+				pose.has_tracking_data
+				and pose.tracking_confidence == XRPose.XR_TRACKING_CONFIDENCE_HIGH
+				and pose.transform.is_finite()
+			):
+				return palm.is_finite() and palm.distance_to(pose.transform.origin) <= 0.12
+	return false
+
+
 ## Godot Vendors exposes XR_FB_hand_tracking_aim on a dedicated tracker (default pose).
 ## Action profiles expose the runtime's mapped aim and trigger_click on left/right_hand.
 static func runtime_sample(
