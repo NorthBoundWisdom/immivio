@@ -564,6 +564,12 @@ func test_movie_parts(main: Node3D, host: Host) -> void:
 		"A late lookup cannot replace the new video"
 	)
 	main._queue_action("queue_play_0")
+	browser.receive(platform.next, "null")
+	check(
+		not browser.queue_part_lookup_pending() and main.video.local_uri == legacy.uri,
+		"An invalid parts reply opens the requested item and releases the queue"
+	)
+	main._queue_action("queue_play_0")
 	platform.answer(platform.next, {"detail": legacy_detail})
 	check(main.video.local_uri == legacy.uri, "The current lookup opens the requested first part")
 	set_confirmed_eof(main)
