@@ -49,6 +49,7 @@ func open(row: Dictionary) -> void:
 func action(id: int) -> void:
 	var actions: RefCounted = menu.file_actions
 	if id == actions.CANCEL:
+		menu.keyboard_draft.close()
 		if actions.pending == 0:
 			phase = ""
 		actions.modal = ""
@@ -61,6 +62,17 @@ func action(id: int) -> void:
 	if id == NEXT:
 		page = mini(maxi(0, ceili(moves.size() / 5.0) - 1), page + 1)
 	if phase == "input":
+		if id == menu.SYSTEM_EDITOR:
+			if menu.keyboard_draft.request > 0:
+				var result: Variant = menu.keyboard_draft.take("rename")
+				if result is String:
+					name = result.left(160)
+					selected_all = false
+			else:
+				menu.keyboard_draft.open(menu.platform, "rename", name, 160)
+			menu.refresh()
+			return
+		menu.keyboard_draft.close()
 		if id >= menu.KEY_BASE and id < menu.KEY_BASE + 40:
 			if selected_all:
 				name = ""
@@ -215,6 +227,16 @@ func draw() -> void:
 			actions.pending == 0,
 			"backspace"
 		)
+		if menu.keyboard_draft.available(menu.platform):
+			menu._button(
+				menu.SYSTEM_EDITOR,
+				menu.I18n.t(
+					"Use edited text" if menu.keyboard_draft.request > 0 else "System keyboard"
+				),
+				Vector2(0.67, -0.30),
+				Vector2(0.26, 0.085),
+				actions.pending == 0
+			)
 		menu._button(
 			PREVIEW,
 			menu.I18n.t("Check changes"),

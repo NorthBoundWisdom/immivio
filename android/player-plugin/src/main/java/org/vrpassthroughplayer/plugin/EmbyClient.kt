@@ -460,6 +460,7 @@ internal class EmbyClient(
                 .put("rating", (data.optDouble("CommunityRating", 0.0) * 10).toInt())
                 .put("year", data.optInt("ProductionYear"))
                 .put("type", data.optString("Type"))
+                .put("part_count", data.optInt("PartCount", 1))
                 .put("child_count", data.optInt("ChildCount", -1))
                 .put("favorite", userData.optBoolean("IsFavorite"))
                 .put("watched", userData.optBoolean("Played"))
@@ -497,7 +498,7 @@ internal class EmbyClient(
             }
         val detail = playableDetail(data).put("markers", JSONArray(markers))
         if (
-            account.provider == "jellyfin" &&
+            account.provider in setOf("jellyfin", "emby") &&
                 (data.optInt("PartCount") > 1 ||
                     moviePartNumber(detail.optString("basename")) != null)
         ) {

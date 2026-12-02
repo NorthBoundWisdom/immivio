@@ -519,6 +519,122 @@ func test_movie_parts(main: Node3D, host: Host) -> void:
 			),
 			"Confirmed EOF opens %s from zero" % next.title
 		)
+	# Reopening from the queue can provide only the URI and title, even after playing a part.
+	main._on_player_setting("queue_shuffle", false)
+	main.playback_queue.custom = true
+	var reopened_queue: Array[Dictionary] = [
+		{"uri": first.uri, "title": first.title},
+		{"uri": following.uri, "title": following.title},
+	]
+	main.video_queue = reopened_queue
+	main._queue_action("queue_play_0")
+	main._queue_action("queue_play_1")
+	check(main.video.local_uri == following.uri, "Another film can interrupt the multipart movie")
+	main._queue_action("queue_play_0")
+	check(main.video.local_uri == first.uri, "CD1 reopens from the queue using its URI")
+	set_confirmed_eof(main)
+	main._advance_queue(7, first.uri)
+	check(
+		main.video.local_uri == second.uri,
+		"After returning to CD1, EOF opens CD2 ahead of the queue"
+	)
+	check(
+		main.playback_queue.saved_entries()[0].metadata.get("movie_uri") == third.uri,
+		"The saved queue retains the primary movie identity for a later restart"
+	)
+	# An older saved queue has no movie identity or playback cache yet.
+	var legacy := {"id": "legacy", "uri": "medialib://srv/scene/legacy", "title": "Older film"}
+	var legacy_next := {"id": "legacy-2", "uri": "medialib://srv/scene/legacy-2", "title": "CD2"}
+	var legacy_detail := legacy.merged({"parts": [legacy, legacy_next]})
+	var restored_queue: Array[Dictionary] = [
+		legacy, {"uri": "file:///interruption.mp4", "title": "Other video"}
+	]
+	main.video_queue = restored_queue
+	browser.server.provider = "jellyfin"
+	main._queue_action("queue_play_0")
+	var old_request: int = platform.next
+	check(
+		platform.requests[old_request].get("scene_id") == legacy.id,
+		"A legacy queue requests the server movie"
+	)
+	main._queue_action("queue_play_1")
+	platform.answer(old_request, {"detail": legacy_detail})
+	check(
+		main.video.local_uri == "file:///interruption.mp4",
+		"A late lookup cannot replace the new video"
+	)
+	main._queue_action("queue_play_0")
+	platform.answer(platform.next, {"detail": legacy_detail})
+	check(main.video.local_uri == legacy.uri, "The current lookup opens the requested first part")
+	set_confirmed_eof(main)
+	main._advance_queue(7, legacy.uri)
+	check(
+		main.video.local_uri == legacy_next.uri, "The restored queue continues its multipart movie"
+	)
+	# Background queue lookups stay independent of active library browsing and library opens.
+	var slow := {"id": "slow", "uri": "medialib://srv/scene/slow", "title": "Slow film"}
+	var slow_next := {"id": "slow-2", "uri": "medialib://srv/scene/slow-2", "title": "CD2"}
+	var slow_detail := slow.merged({"parts": [slow, slow_next]})
+	var concurrent_queue: Array[Dictionary] = [
+		slow, {"uri": "file:///after.mp4", "title": "After video"}
+	]
+	main.video_queue = concurrent_queue
+	browser.browse()
+	var browse_id: int = platform.next
+	main._queue_action("queue_play_0")
+	var queue_lookup_id: int = platform.next
+	check(
+		browser.pending.has(browse_id) and not (browse_id in platform.cancelled),
+		"Queue part lookups do not cancel an active library browse request"
+	)
+	browser.cancel()
+	check(
+		browser.queue_part_lookup_pending(),
+		"Cancelling library browsing does not drop a pending queue part lookup"
+	)
+	platform.answer(queue_lookup_id, {"detail": slow_detail})
+	check(
+		main.video.local_uri == slow.uri,
+		"Pending queue lookup still resolves after library browsing is cancelled"
+	)
+	# Choosing a video from the library cancels any pending queue lookup so EOF auto-advance works.
+	var pending_item := {"id": "pend", "uri": "medialib://srv/scene/pend", "title": "Pending film"}
+	var pending_queue: Array[Dictionary] = [
+		pending_item, {"uri": "file:///after.mp4", "title": "After video"}
+	]
+	main.video_queue = pending_queue
+	main._queue_action("queue_play_0")
+	check(browser.queue_part_lookup_pending(), "Queue lookup is pending before library selection")
+	main._on_library_chosen("file:///picked.mp4", "Picked")
+	check(
+		not browser.queue_part_lookup_pending(),
+		"Opening a video from the library cancels any pending queue part lookup"
+	)
+	# Reopening a cached multipart item from the queue preserves local resume over server_position.
+	var synced := {
+		"id": "sync1",
+		"uri": "medialib://srv/scene/sync1",
+		"title": "Synced",
+		"part_number": 1,
+		"server_position": true,
+		"position_ms": 5000
+	}
+	var synced_2 := {
+		"id": "sync2", "uri": "medialib://srv/scene/sync2", "title": "CD2", "part_number": 2
+	}
+	browser._prepare_parts(synced.merged({"parts": [synced, synced_2]}, true))
+	main.video.recent_files.opened(synced.uri, "Synced", true, synced.uri)
+	main.video.recent_files.progress(synced.uri, 25000, 120000)
+	var synced_queue: Array[Dictionary] = [{"uri": synced.uri, "title": "Synced"}]
+	main.video_queue = synced_queue
+	main._queue_action("queue_play_0")
+	check(
+		(
+			main.video.local_uri == synced.uri
+			and host.calls.filter(func(call): return call[0] == "open").back()[2] == 25000
+		),
+		"Queue playback uses local resume instead of a cached server_position"
+	)
 	main._queue_action("queue_add")
 	menu.section = menu.Section.MEDIA_SERVER
 	menu.test_choose(rows[1])

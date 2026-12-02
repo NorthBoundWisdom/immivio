@@ -73,7 +73,7 @@ class PatchedMpv(unittest.TestCase):
             lock = {
                 "patch": "native/fix.patch",
                 "clock_header": "native/clock.h",
-                "ffmpeg_patch": "native/codec.patch",
+                "ffmpeg_patches": ["native/codec.patch"],
                 "extra_patches": ["native/cadence.patch"],
                 "build_ffmpeg": True,
                 "ndk": "reviewed",

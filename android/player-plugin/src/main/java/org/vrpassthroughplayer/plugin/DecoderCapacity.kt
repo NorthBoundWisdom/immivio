@@ -110,6 +110,11 @@ internal object DecoderCapacity {
         largest(video)?.let { (w, h, fps) ->
             result.put("peak_width", w).put("peak_height", h).put("peak_fps", fps)
         }
+        if (level >= 1)
+            runCatching { video.getSupportedFrameRatesFor(stream.width, stream.height).upper }
+                .getOrNull()
+                ?.takeIf { it.isFinite() && it > 0 }
+                ?.let { result.put("max_fps_at_size", Math.round(it * 100) / 100.0) }
         // The tallest picture the decoder takes at this width (its block budget, as the device
         // reports it).
         runCatching { video.getSupportedHeightsFor(stream.width).upper }

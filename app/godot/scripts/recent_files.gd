@@ -91,6 +91,14 @@ func _read_bank(path: String) -> Dictionary:
 		if not valid_entry(entry, int(serial)) or key != key_for(str(entry.uri)):
 			continue
 		var value: Dictionary = entry.duplicate(true)
+		if (
+			value.has("movie_uri")
+			and (
+				not value.movie_uri is String
+				or not valid_movie_reference(value.uri, value.movie_uri)
+			)
+		):
+			value.erase("movie_uri")
 		for name in ["position_ms", "duration_ms", "opened"]:
 			value[name] = int(value[name])
 		result[key] = value
@@ -117,7 +125,15 @@ func list_recent() -> Array[Dictionary]:
 	return result
 
 
-func opened(uri: String, title: String, persisted: bool) -> bool:
+static func valid_movie_reference(uri: String, reference: String) -> bool:
+	var identity := RegEx.create_from_string(
+		"^medialib://([A-Za-z0-9-]{1,64})/scene/[A-Za-z0-9-]{1,64}$"
+	)
+	var movie := identity.search(reference)
+	return movie != null and uri.begins_with("medialib://" + movie.get_string(1) + "/scene/")
+
+
+func opened(uri: String, title: String, persisted: bool, movie_uri: String = "") -> bool:
 	var key := key_for(uri)
 	if key.is_empty() or not MediaFiles.is_video(uri, title):
 		return false
@@ -131,6 +147,8 @@ func opened(uri: String, title: String, persisted: bool) -> bool:
 		"duration_ms": int(old.get("duration_ms", -1)),
 		"opened": sequence + 1
 	}
+	if valid_movie_reference(uri, movie_uri):
+		entries[key]["movie_uri"] = movie_uri
 	if valid_cover(old.get("cover", "")):
 		entries[key]["cover"] = old.cover
 	# Reserve room for the checksummed JSON envelope and its escaped payload.

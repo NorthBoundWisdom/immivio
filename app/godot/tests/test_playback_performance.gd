@@ -179,7 +179,35 @@ func _initialize() -> void:
 		call_deferred("run")
 
 
+func _check_120_hz_protection() -> void:
+	var policy := Policy.new()
+	for second in range(7):
+		check(
+			not policy.check_refresh_load("clip", 120.0, 90.0, true, second < 5, second * 1000),
+			"A briefly visible toolbar must not demote 120 Hz"
+		)
+	policy.check_refresh_load("clip", 120.0, 118.0, true, false, 7000)
+	for second in range(8, 13):
+		check(
+			not policy.check_refresh_load("clip", 120.0, 85.0, true, false, second * 1000),
+			"Short playback-only load must not demote 120 Hz"
+		)
+	check(
+		policy.check_refresh_load("clip", 120.0, 85.0, true, false, 13000),
+		"Sustained load demotes 120 Hz"
+	)
+	check(
+		policy.check_refresh_load("clip", 90.0, 90.0, false, false, 14000),
+		"Pause keeps protection for this video"
+	)
+	check(
+		not policy.check_refresh_load("another", 120.0, 90.0, true, false, 15000),
+		"A different video gets a fresh budget"
+	)
+
+
 func run() -> void:
+	_check_120_hz_protection()
 	var sampling := FrameDiagnostics.new()
 	var dimensions := Vector2i(4096, 2048)
 	var slow := {}

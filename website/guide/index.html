@@ -417,6 +417,10 @@
                 photographic panoramas.
               </li>
               <li>
+                In <strong>Screen layout</strong>, rotate flat video 90° left or right. Rotation
+                is remembered for that video when playback history and per-video memory are enabled.
+              </li>
+              <li>
                 Choose a fixed rate under <strong>Settings → Display</strong> (72 Hz by default), or enable <strong>Match video frame rate</strong>. The FPS overlay shows the actual display rate in Hz.
               </li>
             </ul>
@@ -429,13 +433,18 @@
                 automatically; a manual choice applies when you reopen the video.
               </li>
               <li>
+                For local and SMB files, the player looks for matching subtitle files beside the
+                video and in <code>Subs/</code>. A folder such as <code>Subs/Episode 01/</code>
+                can contain language-named files such as <code>English.srt</code>.
+              </li>
+              <li>
                 Turn on <strong>Dual subtitles</strong> and switch between the Primary and Secondary
                 targets to choose two tracks. Primary appears above secondary, and both share one
                 delay.
               </li>
               <li>
                 Captions come in five color palettes. For flat video, you can place them below the
-                screen; the layout is remembered per video.
+                screen. New videos use your last selection, including after restarting the app.
               </li>
               <li>
                 The sync popup adjusts audio and subtitle timing separately, by up to ten seconds
@@ -446,7 +455,7 @@
                 current popup; Reset custom restores the whole custom look.
               </li>
               <li>
-                Open Queue to toggle shuffle or repeat. Choose Edit to move or remove entries. Jellyfin movie parts play in disc-number order even with shuffle enabled.
+                Open Queue to toggle shuffle or repeat. Choose Edit to move or remove entries. Emby and Jellyfin movie parts play in disc-number order even with shuffle enabled.
               </li>
               <li>Flat videos support embedded PGS subtitles with size and position controls. In immersive stereo, Subtitle depth can sample the view centre or the subtitle area.</li>
             </ul>

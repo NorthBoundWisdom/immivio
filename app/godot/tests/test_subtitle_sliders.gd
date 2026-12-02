@@ -69,6 +69,11 @@ func _run() -> void:
 		var start := Vector3(centre.x + slider.left, centre.y, 1)
 		var end := Vector3(start.x + slider.width, start.y, 1)
 		var before := saves.size()
+		var toolbar := func() -> bool:
+			return menu.controls_snapshot().any(
+				func(button): return button.target == 110 and button.node.visible_in_tree
+			)
+		check(toolbar.call(), "Toolbar is visible before dragging")
 		check(
 			menu.press_pointer("right", menu.to_global(start), -menu.global_basis.z, true),
 			"Ray captures rail"
@@ -85,7 +90,9 @@ func _run() -> void:
 		check(
 			is_equal_approx(state[key], slider.span.x), "Other hand cannot change captured slider"
 		)
+		check(not toolbar.call(), "Dragging hides the toolbar")
 		menu.refresh_values()
+		check(not toolbar.call(), "Refreshing values keeps the toolbar hidden")
 		menu.update_pointer("right", menu.to_global(end), -menu.global_basis.z, true)
 		check(
 			is_equal_approx(state[key], slider.span.y),
@@ -94,6 +101,7 @@ func _run() -> void:
 		menu.release_pointer("left", Vector3.ZERO, Vector3.ZERO, false)
 		check(menu.has_pointer_capture(), "Other hand cannot release captured rail")
 		menu.release_pointer("right", Vector3.ZERO, Vector3.ZERO, false)
+		check(toolbar.call(), "Releasing the slider restores the toolbar")
 		check(
 			saves.size() == before + 1 and not menu.has_pointer_capture(),
 			"Tracking loss commits last preview once"

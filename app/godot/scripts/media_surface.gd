@@ -30,6 +30,7 @@ const CURVES := [0.0, 0.35, 0.7, 1.0]
 var screen_distance := SCREEN_DISTANCE
 var screen_scale := 1.0
 var screen_rotation := 0.0
+var flat_quarter_turns := 0
 var screen_curve := 0.0
 const ScreenPresets := preload("res://scripts/screen_presets.gd")
 var screen_preset := ""
@@ -147,7 +148,11 @@ func set_flat_world_pose(pose: Transform3D) -> void:
 
 func _apply_flat_pose() -> void:
 	panel.transform = (
-		flat_pose * Transform3D(Basis(Vector3.FORWARD, deg_to_rad(screen_rotation)), Vector3.ZERO)
+		flat_pose
+		* Transform3D(
+			Basis(Vector3.FORWARD, deg_to_rad(screen_rotation + 90 * flat_quarter_turns)),
+			Vector3.ZERO
+		)
 	)
 
 
@@ -285,9 +290,11 @@ func set_screen_rotation(value: float) -> void:
 
 
 func subtitle_transform() -> Transform3D:
+	var roll := (
+		screen_rotation + (90 * flat_quarter_turns if geometry == Geometry.Geometry.FLAT else 0)
+	)
 	return Transform3D(
-		panel.global_basis * Basis(Vector3.FORWARD, -deg_to_rad(screen_rotation)),
-		panel.global_position
+		panel.global_basis * Basis(Vector3.FORWARD, -deg_to_rad(roll)), panel.global_position
 	)
 
 

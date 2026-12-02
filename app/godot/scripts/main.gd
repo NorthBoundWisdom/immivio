@@ -278,6 +278,8 @@ func _ready() -> void:
 	)
 	var depth_mode: Variant = settings.get_value("subtitles", "depth_mode", 0)
 	video.subtitle_depth_mode = depth_mode if depth_mode is int and depth_mode in [0, 1, 2] else 0
+	video.subtitle_below_default = settings.get_value("subtitles", "below_screen", false) == true
+	video.subtitle_below_screen = video.subtitle_below_default
 	video.subtitle_follow_view = settings.get_value("subtitles", "follow_view", false) == true
 	video.hdr_to_sdr = settings.get_value("video", "hdr_to_sdr", false) == true
 	video.reuse_last_mode = bool(settings.get_value("video", "reuse_last_mode", false))
@@ -579,7 +581,9 @@ func _process(delta: float) -> void:
 			fps * video.playback_speed,
 			low_end_gpu,
 			Time.get_ticks_msec(),
-			menu_visible
+			menu_visible,
+			video.local_uri if video.media.session_id > 0 else "",
+			Engine.get_frames_per_second() if input_source.input_focused() else 0.0
 		)
 	video_layers.update_session(video.platform if video else null)
 	screen_layout.tick()

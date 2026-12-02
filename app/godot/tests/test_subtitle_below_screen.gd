@@ -140,16 +140,46 @@ func _run() -> void:
 	)
 	video.set_subtitle_below_screen(true)
 	video.open_local("file:///below-b.mp4", "B")
-	check(not video.subtitle_below_screen, "B never inherits A's preference")
+	check(video.subtitle_below_screen, "New videos follow the most recent global selection")
+	video.set_subtitle_below_screen(false)
+	video.open_local("file:///below-a.mp4", "A")
+	check(
+		not video.subtitle_below_screen, "Previously opened videos also follow the global default"
+	)
+	var persisted := video.mode_memory.lookup("file:///below-a.mp4")
+	persisted.subtitle_below_screen = true
+	video.mode_memory.remember("file:///below-a.mp4", persisted)
+	video.mode_memory.save()
 	video.mode_memory = Memory.new("user://below-memory")
 	video.mode_memory.load_saved()
 	video.open_local("file:///below-a.mp4", "A")
-	check(video.subtitle_below_screen, "A restores from the existing mode bank")
+	check(video.subtitle_below_screen, "An older per-file override survives disk reload")
 	video.mode_memory.relocate("file:///below-a.mp4", "file:///below-moved.mp4")
 	check(
 		video.mode_memory.lookup("file:///below-moved.mp4").subtitle_below_screen,
-		"Rename/move retains layout"
+		"Rename/move retains the older override"
 	)
+	video.geometry = 0
+	video.set_screen_rotation(0)
+	var extent := video.flat_caption_extent()
+	var before_rotation := video.subtitle_transform().basis
+	video.rotate_flat_picture(1)
+	check(
+		video.flat_caption_extent().is_equal_approx(Vector2(extent.y, extent.x)),
+		"Quarter turn swaps caption bounds"
+	)
+	check(
+		video.subtitle_transform().basis.is_equal_approx(before_rotation), "Subtitles stay upright"
+	)
+	video.panel.visible = true
+	var corner := video.panel.to_global(video.screen_corner(0))
+	var ray_origin := corner + video.panel.global_basis.z * 2.0
+	check(
+		video.corner_at(ray_origin, corner - ray_origin) == 0,
+		"Rotated corners still receive resize rays"
+	)
+	video.open_local("file:///below-a.mp4", "A")
+	check(video.flat_quarter_turns == 1, "Quarter turn is remembered for the same file")
 	video.history_enabled = false
 	video.open_local("file:///below-private.mp4", "Private")
 	var sequence := video.mode_memory.sequence

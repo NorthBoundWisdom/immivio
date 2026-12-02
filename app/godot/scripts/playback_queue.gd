@@ -2,6 +2,7 @@ extends RefCounted
 ## Session queue. Entries retain stable library URIs; decoded sessions remain owned by the player.
 const LIMIT := 500
 const MediaFiles := preload("res://scripts/media_files.gd")
+const RecentFiles := preload("res://scripts/recent_files.gd")
 var items: Array[Dictionary] = []
 var shuffle := false
 var loop := false
@@ -143,6 +144,9 @@ func saved_entries() -> Array:
 		for key in ["basename", "size"]:
 			if item.metadata.has(key):
 				metadata[key] = item.metadata[key]
+		var movie_uri := str(item.metadata.get("movie_uri", ""))
+		if not movie_uri.is_empty() and RecentFiles.valid_movie_reference(item.uri, movie_uri):
+			metadata.movie_uri = movie_uri
 		result.append({"uri": item.uri, "title": item.title, "metadata": metadata})
 	return result
 

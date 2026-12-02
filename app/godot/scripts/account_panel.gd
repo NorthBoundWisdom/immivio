@@ -38,6 +38,7 @@ func supported() -> bool:
 
 
 func close() -> void:
+	menu.keyboard_draft.close()
 	if session > 0 and menu.platform:
 		menu.platform.account_cancel(session)
 	session = 0
@@ -253,6 +254,22 @@ func action(target: int) -> bool:
 		menu.sources.load_section()
 		menu.refresh()
 		return true
+	if target == BASE + 29 and view == "form" and field == "base":
+		if menu.keyboard_draft.request > 0:
+			var result: Variant = menu.keyboard_draft.take("account_base")
+			if result is String:
+				input("replace", result)
+		else:
+			menu.keyboard_draft.open(
+				menu.platform,
+				"account_base",
+				str(data.get("fields", {}).get(field, "")),
+				2048,
+				true
+			)
+		menu.refresh()
+		return true
+	menu.keyboard_draft.close()
 	if target >= FIELD and target < FIELD + fields.size():
 		field = fields[target - FIELD]
 		menu.refresh()
@@ -359,6 +376,14 @@ func draw() -> void:
 	elif view == "form":
 		draw_fields(enabled)
 		draw_keyboard(enabled)
+		if field == "base" and menu.keyboard_draft.available(menu.platform):
+			menu._button(
+				BASE + 29,
+				I18n.t("Use edited text" if menu.keyboard_draft.request > 0 else "System keyboard"),
+				Vector2(0.50, -0.51),
+				Vector2(0.30, 0.073),
+				enabled
+			)
 		if provider == "plex":
 			menu._button(
 				BASE + 27,

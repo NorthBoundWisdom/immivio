@@ -19,6 +19,8 @@ const MESSAGES := {
 	"STRM_READ_FAILED": "The STRM could not be read.",
 	"MPV_LOCAL_SOURCE_FAILED": "Unable to open the source. Check access and the connection.",
 	"MPV_SOURCE_START_FAILED": "Unable to start playback. Check the media format.",
+	"MPV_DECODER_NO_FRAME": "The video decoder did not return a frame.",
+	"MPV_VIDEO_OUTPUT_INTERRUPTED": "Video output was interrupted.",
 	"MPV_FRAME_FAILED": "Playback stopped because a video frame could not be displayed."
 }
 

@@ -127,24 +127,56 @@ internal class DlnaLibrary(
         return entries
     }
 
+    fun playable(uri: String): String {
+        val reference = synchronized(this) { references[uri] } ?: return uri
+        val endpoint = endpoint(reference) ?: return uri
+        val objectId = reference.optString("object_id")
+        if (objectId.isBlank()) return uri
+        val metadata =
+            try {
+                DlnaClient.browse(endpoint, objectId, metadata = true)
+            } catch (_: DlnaClient.EmptyMetadataResponse) {
+                JSONArray()
+            } catch (_: Exception) {
+                return uri
+            }
+        val direct =
+            matchingVideo(metadata, objectId)?.let { DlnaClient.httpUri(it.optString("uri")) }
+        if (direct != null) return direct.toString()
+        val parent = knownParent(reference) ?: return uri
+        val directory =
+            runCatching { DlnaClient.browse(endpoint, parent) }.getOrNull() ?: return uri
+        return matchingVideo(directory, objectId)
+            ?.let { DlnaClient.httpUri(it.optString("uri")) }
+            ?.toString() ?: uri
+    }
+
+    private fun endpoint(reference: JSONObject): DlnaClient.Server? {
+        val stored = reference.optJSONObject("server")?.let(::server) ?: return null
+        return synchronized(this) { saved[stored.id]?.let(::server) ?: found[stored.id] ?: stored }
+    }
+
+    private fun matchingVideo(rows: JSONArray, objectId: String): JSONObject? =
+        (0 until rows.length())
+            .mapNotNull { rows.optJSONObject(it) }
+            .filter {
+                it.optString("kind") == "video" && it.optString("id") == objectId
+            }
+            .singleOrNull()
+
+    private fun knownParent(reference: JSONObject): String? =
+        reference.optString("parent_id").takeIf {
+            it.isNotBlank() && it != "-1" && it != reference.optString("object_id")
+        }
+
     fun subtitles(uri: String): List<MediaSubtitleLink> {
         val original = synchronized(this) { references[uri] } ?: return emptyList()
         val reference = JSONObject(original.toString())
         var captions = reference.optJSONArray("subtitles") ?: JSONArray()
         // Object IDs identify a media item; expiring resource URLs do not.
-        val stored = reference.optJSONObject("server")?.let(::server)
-        val endpoint = stored?.let {
-            synchronized(this) { saved[it.id]?.let(::server) ?: found[it.id] ?: it }
-        }
+        val endpoint = endpoint(reference)
         val objectId = reference.optString("object_id")
         var headerUri = uri
-        fun matching(rows: JSONArray): JSONObject? {
-            val hits =
-                (0 until rows.length())
-                    .mapNotNull { rows.optJSONObject(it) }
-                    .filter { it.optString("kind") == "video" && it.optString("id") == objectId }
-            return hits.singleOrNull()
-        }
 
         fun accept(row: JSONObject): JSONArray {
             DlnaClient.httpUri(row.optString("uri"))?.let { headerUri = it.toString() }
@@ -152,12 +184,13 @@ internal class DlnaLibrary(
         }
         if (endpoint != null && objectId.isNotBlank()) {
             val metadata = runCatching {
-                matching(
+                matchingVideo(
                     DlnaClient.browse(
                         endpoint,
                         objectId,
                         metadata = true,
-                    )
+                    ),
+                    objectId,
                 )
             }
                 .getOrNull()
@@ -167,11 +200,11 @@ internal class DlnaLibrary(
             } else {
                 // An incomplete metadata response cannot revoke the cached tracks.
                 // Only a successful, complete parent listing can confirm their removal.
-                val parent = reference.optString("parent_id")
-                if (parent.isNotBlank() && parent != "-1" && parent != objectId) {
+                val parent = knownParent(reference)
+                if (parent != null) {
                     val directory = runCatching { DlnaClient.browse(endpoint, parent) }.getOrNull()
                     if (directory != null)
-                        captions = matching(directory)?.let(::accept) ?: JSONArray()
+                        captions = matchingVideo(directory, objectId)?.let(::accept) ?: JSONArray()
                 }
             }
         }

@@ -25,6 +25,12 @@ var servers: Array = []
 var entries: Array = []
 var candidates: Array = []
 var detail := {}
+var _part_playback := {}
+var _queue_part_lookup := {}
+var _part_movies := {}
+const PART_MOVIE_LIMIT := 32
+var _part_marker := RegEx.create_from_string(PART_MARKER)
+const PART_MARKER := "(?i)(?:^|[ ._-])(?:cd|part|pt|disc|disk)[ ._-]?[0-9]{1,9}(?=[ ._-]|$)"
 var kind := "tags"
 var exclude := false
 var candidate_page := 1
@@ -83,11 +89,15 @@ func _init(owner: Node) -> void:
 
 
 func cancel() -> void:
+	_part_playback.clear()
 	generation += 1
-	if menu.platform:
-		for id in pending:
+	var queue_id := int(_queue_part_lookup.get("id", -1))
+	for id in pending.keys():
+		if int(id) == queue_id:
+			continue
+		if menu.platform:
 			menu.platform.media_server_cancel(int(id))
-	pending.clear()
+		pending.erase(id)
 	busy = false
 
 
@@ -101,10 +111,12 @@ func load_servers() -> void:
 	request("servers")
 
 
-func request(action_name: String, extra: Dictionary = {}) -> void:
+func request(action_name: String, extra: Dictionary = {}) -> int:
+	var background: bool = action_name == "cover" or bool(extra.get("queue_part_lookup", false))
 	if not menu.platform:
-		menu.status = "Headset only"
-		return
+		if not background:
+			menu.status = "Headset only"
+		return -1
 	var body := {
 		"action": action_name, "server_id": str(server.get("id", "")), "generation": generation
 	}
@@ -112,11 +124,12 @@ func request(action_name: String, extra: Dictionary = {}) -> void:
 	var id: int = menu.platform.media_server_request(JSON.stringify(body))
 	if id > 0:
 		pending[id] = body
-		if action_name != "cover":
+		if not background:
 			busy = true
 			menu.status = "Loading…"
-	else:
+	elif not background:
 		menu.status = "Server unavailable"
+	return id
 
 
 func open_home() -> void:
@@ -183,14 +196,43 @@ func receive(id: int, payload: String) -> bool:
 	var expected: Dictionary = pending[id]
 	pending.erase(id)
 	var data: Variant = JSON.parse_string(payload)
-	if (
-		not data is Dictionary
-		or int(data.get("generation", -1)) != generation
-		or data.get("server_id", "") != expected.server_id
-	):
+	if not data is Dictionary or data.get("server_id", "") != expected.server_id:
+		return true
+	if expected.get("queue_part_lookup", false):
+		if int(_queue_part_lookup.get("id", -1)) != id:
+			return true
+		var intent := _queue_part_lookup.duplicate(true)
+		_queue_part_lookup.clear()
+		var item: Dictionary = data.get("detail", {}) if data.get("state") == "ready" else {}
+		var parts: Array = _prepare_parts(item)
+		var selected := _playable_part(intent.node, item, parts)
+		var result := (
+			_play_selection(selected, intent.position, parts, str(item.get("uri", "")))
+			if not selected.is_empty()
+			else _play_selection(intent.node, intent.position, [], "")
+		)
+		var ready: Callable = intent.ready
+		if ready.is_valid():
+			ready.call(result)
+		return true
+	if int(data.get("generation", -1)) != generation:
 		return true
 	if expected.action != "cover":
 		busy = false
+	if expected.get("part_playback", false) and int(_part_playback.get("id", -1)) == id:
+		var intent := _part_playback.duplicate(true)
+		_part_playback.clear()
+		menu.status = ""
+		var item: Dictionary = data.get("detail", {}) if data.get("state") == "ready" else {}
+		var parts: Array = _prepare_parts(item)
+		var selected := _playable_part(intent.node, item, parts)
+		var result := (
+			_play_selection(selected, intent.position, parts, str(item.get("uri", "")))
+			if not selected.is_empty()
+			else _play_selection(intent.node, intent.position, [], "")
+		)
+		_choose_playback(result)
+		return true
 	if data.get("state") != "ready":
 		if expected.action == "cover":
 			failed_covers[expected.scene_id] = true
@@ -256,22 +298,9 @@ func receive(id: int, payload: String) -> bool:
 					menu.status = "Original stream unavailable"
 				else:
 					detail.merge(versions[0], true)
-			var parts: Array = detail.get("parts", []) if source_id.is_empty() else []
-			detail.erase("parts")
-			if not parts.is_empty():
-				var numbered := parts.any(func(part): return part.has("part_number"))
-				for i in parts.size():
-					var part: Dictionary = parts[i]
-					if part.uri == detail.uri:
-						part.merge(detail)
-						detail.primary_part_index = i
-					part.part_index = i
-					part.part_label = I18n.t("Part %d") % int(part.get("part_number", i + 1))
-					if numbered and not part.has("part_number"):
-						var filename := str(part.get("basename", ""))
-						part.part_label = str(part.title) if filename.is_empty() else filename
-					part.title = str(detail.title) + " · " + str(part.part_label)
-				detail.parts = parts
+			var parts: Array = _prepare_parts(detail) if source_id.is_empty() else []
+			if not source_id.is_empty():
+				detail.erase("parts")
 			menu.status = str(detail.get("parts_error", menu.status))
 			for local in _local_resume():
 				if local.uri == detail.get("uri") and not detail.get("server_position", false):
@@ -745,7 +774,8 @@ func choose(row: Dictionary) -> void:
 		failed_covers.clear()
 		open_home()
 	elif row.has("resume"):
-		_play(row.scene, int(row.scene.get("position_ms", -1)))
+		if not play_recent(row.scene):
+			_play(row.scene, int(row.scene.get("position_ms", -1)), false)
 	elif row.has("container_node"):
 		_remember()
 		folder_path.append(row.container_node)
@@ -870,16 +900,194 @@ func choose(row: Dictionary) -> void:
 	menu.refresh()
 
 
-func _play(node: Dictionary, position: int) -> void:
-	selection = node.duplicate(true)
-	if node.has("part_index"):
-		selection.parts = detail.parts
-		selection.movie_uri = detail.uri
-		selection.queue_uri = node.uri
+func _prepare_parts(movie: Dictionary) -> Array:
+	var parts: Array = movie.get("parts", []).duplicate(true)
+	movie.erase("parts")
+	var numbered := parts.any(func(part): return part.has("part_number"))
+	for i in parts.size():
+		var part: Dictionary = parts[i]
+		if part.uri == movie.uri:
+			part.merge(movie)
+			movie.primary_part_index = i
+		part.part_index = i
+		part.part_label = I18n.t("Part %d") % int(part.get("part_number", i + 1))
+		if numbered and not part.has("part_number"):
+			var filename := str(part.get("basename", ""))
+			part.part_label = str(part.title) if filename.is_empty() else filename
+		part.title = str(movie.title) + " · " + str(part.part_label)
+	if not parts.is_empty():
+		movie.parts = parts
+	if parts.size() > 1:
+		var uri := str(movie.get("uri", ""))
+		if not uri.is_empty():
+			_part_movies.erase(uri)
+			_part_movies[uri] = {
+				"uri": uri,
+				"parts": parts.duplicate(true),
+				"primary_part_index": int(movie.get("primary_part_index", 0))
+			}
+			if _part_movies.size() > PART_MOVIE_LIMIT:
+				_part_movies.erase(_part_movies.keys().front())
+	return parts
+
+
+static func _playable_part(node: Dictionary, movie: Dictionary, parts: Array) -> Dictionary:
+	for part: Dictionary in parts:
+		if (
+			part.uri == node.uri
+			or (part.id == node.get("id", "") and str(node.get("source_id", "")).is_empty())
+		):
+			return part
+		for version: Dictionary in part.get("versions", []):
+			if version.uri == node.uri:
+				return part.merged(version, true)
+	if not parts.is_empty() and movie.get("uri", "") == node.uri:
+		return parts[clampi(int(movie.get("primary_part_index", 0)), 0, parts.size() - 1)]
+	return {}
+
+
+func play_recent(row: Dictionary) -> bool:
+	return _lookup_playback_parts(row, int(row.get("position_ms", -1)))
+
+
+func resolve_queue_parts(row: Dictionary, ready: Callable) -> bool:
+	return _lookup_playback_parts(row, -1, ready)
+
+
+func _lookup_playback_parts(row: Dictionary, position: int, ready: Callable = Callable()) -> bool:
+	var uri := str(row.get("uri", ""))
+	var parts: Variant = row.get("parts")
+	if not uri.begins_with("medialib://") or (parts is Array and parts.size() > 1):
+		return false
+	var server_id := uri.trim_prefix("medialib://").get_slice("/", 0)
+	var identity := _scene_identity(uri, server_id)
+	if identity.is_empty():
+		return false
+	var node := row.merged(identity, true)
+	for movie: Dictionary in _part_movies.values():
+		if not str(movie.uri).begins_with("medialib://" + server_id + "/scene/"):
+			continue
+		var selected := _playable_part(node, movie, movie.parts)
+		if selected.is_empty():
+			continue
+		var result := _play_selection(selected, position, movie.parts, movie.uri)
+		if ready.is_valid():
+			ready.call(result)
+		else:
+			_choose_playback(result)
+		return true
+	var parent := _scene_identity(str(row.get("movie_uri", "")), server_id)
+	# Older history and queue entries can contain a plain title and no movie URI.
+	if parent.is_empty() and not _supports_movie_parts(server_id):
+		return false
+	return _request_parts(node, position, server_id, str(parent.get("id", node.id)), ready)
+
+
+func _supports_movie_parts(server_id: String) -> bool:
+	if server.get("id") == server_id and server.has("provider"):
+		return server.provider in ["emby", "jellyfin"]
+	if not menu.PlatformMethods.supports(menu.platform, "account_list"):
+		return false
+	var accounts: Variant = JSON.parse_string(str(menu.platform.account_list("server")))
+	if accounts is Array:
+		for account in accounts:
+			if account is Dictionary and account.get("id", "") == server_id:
+				return account.get("provider", "") in ["emby", "jellyfin"]
+	return false
+
+
+func _has_part_marker(node: Dictionary) -> bool:
+	return (
+		_part_marker.search(str(node.get("basename", "")) + " " + str(node.get("title", "")))
+		!= null
+	)
+
+
+func _request_parts(
+	node: Dictionary,
+	position: int,
+	server_id: String,
+	movie_id: String,
+	ready: Callable = Callable()
+) -> bool:
+	if ready.is_valid():
+		cancel_queue_part_lookup()
+		var id := request(
+			"detail",
+			{
+				"server_id": server_id,
+				"scene_id": movie_id,
+				"part_playback": true,
+				"queue_part_lookup": true
+			}
+		)
+		if id <= 0:
+			return false
+		_queue_part_lookup = {
+			"id": id, "node": node.duplicate(true), "position": position, "ready": ready
+		}
+		return true
+	cancel()
+	var id := request(
+		"detail", {"server_id": server_id, "scene_id": movie_id, "part_playback": true}
+	)
+	if id <= 0:
+		return false
+	_part_playback = {"id": id, "node": node.duplicate(true), "position": position}
+	menu.refresh()
+	return true
+
+
+func queue_part_lookup_pending() -> bool:
+	return not _queue_part_lookup.is_empty()
+
+
+func cancel_queue_part_lookup() -> void:
+	if _queue_part_lookup.is_empty():
+		return
+	var id := int(_queue_part_lookup.id)
+	_queue_part_lookup.clear()
+	pending.erase(id)
+	if menu.platform:
+		menu.platform.media_server_cancel(id)
+
+
+func _play(node: Dictionary, position: int, check_parts: bool = true) -> void:
+	var parts: Array = detail.get("parts", []) if node.has("part_index") else []
+	var movie_uri := str(detail.get("uri", "")) if not parts.is_empty() else ""
+	var provider: String = str(server.get("provider", ""))
+	var parent := _scene_identity(str(node.get("movie_uri", "")), str(server.get("id", "")))
+	if (
+		check_parts
+		and parts.is_empty()
+		and provider in ["emby", "jellyfin"]
+		and not str(node.get("id", "")).is_empty()
+		and (not parent.is_empty() or int(node.get("part_count", 1)) > 1 or _has_part_marker(node))
+	):
+		if _request_parts(
+			node, position, str(server.get("id", "")), str(parent.get("id", node.id))
+		):
+			return
+	_choose_playback(_play_selection(node, position, parts, movie_uri))
+
+
+static func _play_selection(
+	node: Dictionary, position: int, parts: Array, movie_uri: String
+) -> Dictionary:
+	var result := node.duplicate(true)
+	if node.has("part_index") and not parts.is_empty():
+		result.parts = parts
+		result.movie_uri = movie_uri
+		result.queue_uri = node.uri
 	if position < 0 and node.get("server_position", false):
 		position = int(node.get("position_ms", 0))
-	selection.start_ms = position
-	menu.choose_video(str(node.uri), str(node.get("title", "Video")))
+	result.start_ms = position
+	return result
+
+
+func _choose_playback(result: Dictionary) -> void:
+	selection = result
+	menu.choose_video(str(result.uri), str(result.get("title", "Video")))
 
 
 func _is_favorite(node: Dictionary) -> bool:

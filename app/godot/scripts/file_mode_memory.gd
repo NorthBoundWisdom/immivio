@@ -93,6 +93,10 @@ static func valid_mode(value: Variant) -> bool:
 	for name in ["top_bottom", "stereo_half", "subtitle_below_screen"]:
 		if value.has(name) and not value[name] is bool:
 			return false
+	if value.has("flat_quarter_turns"):
+		var turns: Variant = value.flat_quarter_turns
+		if not (turns is int or turns is float) or float(turns) not in [0.0, 1.0, 2.0, 3.0]:
+			return false
 	for key in ["subtitle_delay_ms", "audio_delay_ms"]:
 		if (
 			value.has(key)

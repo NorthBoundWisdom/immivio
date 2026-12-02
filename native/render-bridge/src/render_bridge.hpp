@@ -157,12 +157,12 @@ struct Bridge final {
     }
     opaque_copies++;
     check_gl("Render bridge color/mask capture");
-    free->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    if (!free->fence)
-      throw std::runtime_error("Render bridge copy fence unavailable");
+    // Godot samples these textures on this same owner context. GL command
+    // order makes the copy and opaque upload visible to subsequent draws.
+    // Producer release and display retirement still insert their own fences.
     free->token = token;
-    free->phase = Phase::copying;
-    glFlush();
+    free->alpha_valid = true;
+    free->phase = Phase::held;
     return token;
   }
   bool alpha_ready(const Slot &slot) const { return slot.phase == Phase::held && slot.alpha_valid; }
