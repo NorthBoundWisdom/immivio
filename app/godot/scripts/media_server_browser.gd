@@ -136,6 +136,8 @@ func open_home() -> void:
 	var library_chooser: bool = (
 		view == "libraries" and capabilities.get("home_layout", "") == "libraries"
 	)
+	if server.get("provider") == "fnos":
+		library_id = ""
 	cancel()
 	view = "home"
 	entries = []
@@ -372,8 +374,18 @@ func _local_resume() -> Array:
 func _resume_entries() -> Array:
 	var result: Array = []
 	var remote: Array = home_data.get("resume", [])
-	if server.get("provider") == "fnos" and home_data.has("resume"):
-		return remote.slice(0, 1)
+	if server.get("provider") == "fnos":
+		_append_unique(result, remote if home_data.has("resume") else _local_resume())
+		var series := {}
+		for item in result:
+			series[str(item.get("series_id", ""))] = true
+		for item in home_data.get("next_up", []):
+			var series_id := str(item.get("series_id", ""))
+			if not series_id.is_empty() and series.has(series_id):
+				continue
+			_append_unique(result, [item])
+			series[series_id] = true
+		return result
 	_append_unique(result, _local_resume())
 	_append_unique(result, remote)
 	return result.slice(0, 1)
@@ -432,7 +444,7 @@ func back() -> void:
 		menu.scroll = previous.scroll
 		menu.status = ""
 		menu.refresh()
-	elif view == "home":
+	elif view == "home" or (view == "libraries" and server.get("provider") == "fnos"):
 		load_servers()
 	elif view in ["remove_servers", "confirm_remove"]:
 		removing = {}
@@ -504,7 +516,7 @@ func rows() -> Array[Dictionary]:
 			)
 			result.append({"title": I18n.t("Cancel"), "icon": "up", "cancel_remove": true})
 		"home":
-			for item in _resume_entries():
+			for item in _resume_entries().slice(0, 1):
 				result.append(_node_row(item).merged({"resume": true}))
 			for item in home_data.get("recent", []).slice(0, 4):
 				result.append(_node_row(item))
@@ -514,7 +526,13 @@ func rows() -> Array[Dictionary]:
 		"libraries":
 			if server.get("provider") == "fnos":
 				for item in _resume_entries():
-					result.append(_node_row(item).merged({"resume": true}))
+					var row := _node_row(item)
+					row.resume = true
+					row.stack_detail = true
+					row.detail = I18n.t("Continue watching")
+					if int(item.get("position_ms", 0)) > 0:
+						row.detail += " · " + _time(int(item.position_ms))
+					result.append(row)
 			for item in home_data.get("libraries", []):
 				result.append(
 					{
@@ -1383,7 +1401,7 @@ func action(target: int) -> bool:
 				return true
 			if view == "servers":
 				load_servers()
-			elif view == "home":
+			elif view == "home" or (view == "libraries" and server.get("provider") == "fnos"):
 				open_home()
 			elif view == "detail" and detail.has("parts_error"):
 				request("detail", {"scene_id": detail.id, "source_id": detail.get("source_id", "")})

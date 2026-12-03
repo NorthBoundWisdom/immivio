@@ -66,6 +66,8 @@ internal class MediaSources(
 
     fun reportPlayback(json: String): Boolean = mediaServers.reportPlayback(json)
 
+    fun pauseServerPlayback() = mediaServers.pausePlayback()
+
     fun serverRequest(json: String): Int = mediaServers.request(json)
 
     fun serverCancel(id: Int) = mediaServers.cancel(id)

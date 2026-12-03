@@ -206,6 +206,10 @@ class FnOsMediaTest {
                 assertEquals("1", client.probe())
                 val home = client.home(JSONObject())
                 assertEquals(
+                    24000,
+                    home.getJSONArray("resume").getJSONObject(0).getInt("position_ms"),
+                )
+                assertEquals(
                     "libraries",
                     home.getJSONObject("capabilities").getString("home_layout"),
                 )
@@ -263,6 +267,108 @@ class FnOsMediaTest {
                 assertEquals(42321, client.detail("film").getInt("position_ms"))
             }
         }
+    }
+
+    @Test
+    fun legacyPlaybackUpdatesTheEpisodeReturnedByContinueWatching() {
+        val ticks = java.util.concurrent.atomic.AtomicLong()
+        val reports = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val episode =
+            JSONObject(
+                """{"Type":"Episode","Id":"ep3","Name":"Pilot","SeriesName":"Show","SeriesId":"show","ParentIndexNumber":2,"IndexNumber":3,"RunTimeTicks":36000000000}"""
+            )
+        MediaServerClientTest.Fixture { request, headers, _ ->
+                val target = java.net.URI(request.split(' ')[1])
+                val method = request.substringBefore(' ')
+                val query =
+                    target.rawQuery.orEmpty().split('&').associate {
+                        it.substringBefore('=') to
+                            java.net.URLDecoder.decode(it.substringAfter('='), "UTF-8")
+                    }
+                val items = JSONArray()
+                if (headers["x-emby-token"] != "fixture")
+                    return@Fixture MediaServerClientTest.Reply(401, body = byteArrayOf())
+                when (target.path) {
+                    "/Users/viewer/Views" ->
+                        items.put(
+                            JSONObject("""{"Id":"tv","Name":"TV","Type":"CollectionFolder"}""")
+                        )
+                    "/Users/viewer/Items/Resume" ->
+                        if (ticks.get() > 0)
+                            items.put(
+                                JSONObject(episode.toString())
+                                    .put(
+                                        "UserData",
+                                        JSONObject().put("PlaybackPositionTicks", ticks.get()),
+                                    )
+                            )
+                    "/Shows/NextUp" ->
+                        if (query["UserId"] == "viewer" && query["DisableFirstEpisode"] == "true")
+                            items.put(
+                                JSONObject(episode.toString())
+                                    .put("Id", "ep4")
+                                    .put("IndexNumber", 4)
+                            )
+                    "/Users/viewer/PlayingItems/ep3",
+                    "/Users/viewer/PlayingItems/ep3/Progress" -> {
+                        if (
+                            query["mediaSourceId"] != "source/A" ||
+                                query["playSessionId"] != "session"
+                        )
+                            return@Fixture MediaServerClientTest.Reply(400, body = byteArrayOf())
+                        reports.add("$method ${target.path}")
+                        if (method == "DELETE" || target.path.endsWith("/Progress"))
+                            ticks.set(query.getValue("positionTicks").toLong())
+                        return@Fixture MediaServerClientTest.Reply(204, body = byteArrayOf())
+                    }
+                    else -> return@Fixture MediaServerClientTest.Reply(404, body = byteArrayOf())
+                }
+                MediaServerClientTest.Reply(
+                    body = JSONObject().put("Items", items).toString().toByteArray()
+                )
+            }
+            .use { server ->
+                val account =
+                    MediaServerAccount("vr", "NAS", server.url, "fixture", "fnos", "viewer")
+                fun home() =
+                    MediaServerHttp(account).use { mediaClient(account, it).home(JSONObject()) }
+                assertEquals(0, home().getJSONArray("resume").length())
+                val context = MediaServerPlaybackContext("ep3", "source/A", "session")
+                MediaServerPlaybackReporter({ true }).use { reporter ->
+                    val playing = MediaServerPlaybackState(1000, false, true)
+                    reporter.observe("1", account, context, playing)
+                    reporter.awaitIdle()
+                    reporter.observe("1", account, context, playing.copy(positionMs = 42000))
+                    reporter.pause()
+                    reporter.awaitIdle()
+                    assertEquals(420000000L, ticks.get())
+                    reporter.observe(
+                        "1",
+                        account,
+                        context,
+                        playing.copy(positionMs = 42321, paused = true),
+                    )
+                    reporter.stop("1")
+                    reporter.awaitIdle()
+                }
+                assertEquals(
+                    listOf(
+                        "POST /Users/viewer/PlayingItems/ep3",
+                        "POST /Users/viewer/PlayingItems/ep3/Progress",
+                        "DELETE /Users/viewer/PlayingItems/ep3",
+                    ),
+                    reports,
+                )
+                val reopened = home()
+                val row = reopened.getJSONArray("resume").getJSONObject(0)
+                assertEquals(42321, row.getInt("position_ms"))
+                assertEquals("S02E03 · Show · Pilot", row.getString("title"))
+                assertEquals("medialib://vr/scene/ep3", row.getString("uri"))
+                assertEquals(
+                    "ep4",
+                    reopened.getJSONArray("next_up").getJSONObject(0).getString("id"),
+                )
+            }
     }
 
     @Test
