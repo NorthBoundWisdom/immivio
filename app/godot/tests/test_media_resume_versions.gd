@@ -98,6 +98,40 @@ func _run() -> void:
 		not browser._resume_entries().is_empty(),
 		"Unavailable server history still allows local resume"
 	)
+	var episode := {
+		"id": "ep3",
+		"series_id": "show",
+		"uri": "medialib://srv/scene/ep3",
+		"title": "S02E03 · Show",
+		"position_ms": 65000
+	}
+	var following := episode.merged(
+		{"id": "ep4", "uri": "medialib://srv/scene/ep4", "position_ms": 0}, true
+	)
+	var other := following.merged(
+		{"id": "ep7", "series_id": "other", "uri": "medialib://srv/scene/ep7"}, true
+	)
+	browser.library_id = "old-library"
+	browser.open_home()
+	assert(platform.requests[platform.next].library_id.is_empty())
+	platform.answer(
+		platform.next,
+		{
+			"capabilities": {"home_layout": "libraries"},
+			"resume": [episode, remote],
+			"next_up": [following, other],
+			"libraries": [{"id": "tv", "title": "TV"}]
+		}
+	)
+	assert(browser.view == "libraries")
+	var home_rows: Array = browser.rows()
+	assert(home_rows.size() == 4 and home_rows[3].library.id == "tv")
+	assert(home_rows[0].title.contains("S02E03") and home_rows[0].detail.contains("1:05"))
+	assert(home_rows[1].scene.id == "movie" and home_rows[2].scene.id == "ep7")
+	browser.choose(home_rows[0])
+	assert(browser.selection.uri == episode.uri and browser.selection.start_ms == 65000)
+	browser.choose(home_rows[2])
+	assert(browser.selection.uri == other.uri and browser.selection.start_ms == 0)
 	for operation in ["filter", "search"]:
 		browser.query = {
 			"mode": "folders", "parent_id": "season", "parent_type": "Season", "series_id": "series"

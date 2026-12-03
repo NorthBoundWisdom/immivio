@@ -44,6 +44,46 @@ internal data class MediaServerPlaybackState(
         previous == null || copy(positionMs = previous.positionMs) != previous
 }
 
+/** Called only by the ordered reporter worker. Keep the selected API for this play session. */
+private class PlaybackReportSender(private val allowed: () -> Boolean) {
+    private var sessionsApi: Pair<String, String>? = null
+
+    fun send(account: MediaServerAccount, path: String, body: JSONObject) {
+        MediaServerHttp(account, 5000, 5000).use { http ->
+            if (account.provider == "fnos") {
+                val session = account.id to body.getString("PlaySessionId")
+                if (sessionsApi != session) {
+                    val item = mediaId(body.getString("ItemId"))
+                    val playing = "Users/${mediaId(account.userId)}/PlayingItems/$item"
+                    val progress = path.endsWith("/Progress")
+                    val stopped = path.endsWith("/Stopped")
+                    val route = if (progress) "$playing/Progress" else playing
+                    val args =
+                        body
+                            .keys()
+                            .asSequence()
+                            .filter { it != "ItemId" }
+                            .associate { it.replaceFirstChar(Char::lowercaseChar) to body.get(it) }
+                    try {
+                        http.bytes(
+                            account.endpoint(route + "?" + mediaQuery(args)),
+                            65536,
+                            method = if (stopped) "DELETE" else "POST",
+                        )
+                        return
+                    } catch (failure: MediaServerFailure) {
+                        // Retry only an explicitly unsupported route, never an ambiguous write.
+                        if (failure.httpStatus !in setOf(404, 405, 501)) throw failure
+                        if (!allowed()) return
+                        sessionsApi = session
+                    }
+                }
+            }
+            http.bytes(account.endpoint(path), 65536, body)
+        }
+    }
+}
+
 /**
  * One bounded, ordered writer. Playback/render threads never wait for the server. Only the newest
  * pending progress survives slow IO; a stopped slot cannot accept more state.
@@ -51,10 +91,8 @@ internal data class MediaServerPlaybackState(
 internal class MediaServerPlaybackReporter(
     private val allowed: () -> Boolean = { false },
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
-    private val send: (MediaServerAccount, String, JSONObject) -> Unit = { account, path, body ->
-        MediaServerHttp(account, 5000, 5000).use { it.bytes(account.endpoint(path), 65536, body) }
-        Unit
-    },
+    private val send: (MediaServerAccount, String, JSONObject) -> Unit =
+        PlaybackReportSender(allowed)::send,
 ) : Closeable {
     private class Slot(
         val token: String,

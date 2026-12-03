@@ -126,52 +126,79 @@ internal class EmbyClient(
             if (requested.isNotBlank()) requested
             else libraries.singleOrNull()?.getString("Id").orEmpty()
         val q = JSONObject().put("library_id", library).put("page", 1).put("sort", "created_at")
-        val recent =
-            if (account.provider == "fnos") {
-                // The chooser renders libraries, so it does not need a global movie listing.
-                JSONObject().put("entries", JSONArray()).put("total", libraries.size)
-            } else browse(q)
+        val home =
+            JSONObject()
+                .put("capabilities", capabilities())
+                .put("libraries", JSONArray(libraries.map(::summary)))
+                .put("library_id", library)
+        if (account.provider == "fnos") {
+            // The fnOS home is a server-wide library chooser.
+            val args = mapOf("Limit" to 16, "MediaTypes" to "Video", "EnableUserData" to true)
+            val items = "Users/${user()}/Items"
+            val resume =
+                fnOsHomeItems("$items/Resume", args)?.filter(::inProgress)
+                    ?: fnOsHomeItems(
+                            items,
+                            browseArgs(JSONObject()).apply {
+                                putAll(args)
+                                put("SortBy", "DatePlayed")
+                            },
+                        )
+                        ?.filter(::inProgress)
+                        ?.takeIf { it.isNotEmpty() }
+            // An empty dedicated resume response is authoritative. A sample of ordinary
+            // library items cannot establish that the user's history was cleared.
+            if (resume != null) home.put("resume", JSONArray(resume))
+            val next =
+                fnOsHomeItems(
+                    "Shows/NextUp",
+                    args + mapOf("UserId" to user(), "DisableFirstEpisode" to true),
+                )
+            if (next != null)
+                home.put(
+                    "next_up",
+                    JSONArray(
+                        next.filter {
+                            it.optString("type") == "Episode" && !it.optBoolean("watched")
+                        }
+                    ),
+                )
+            return home
+                .put("recent", JSONArray())
+                .put("total", libraries.size)
+                .put("library_id", "")
+        }
+        val recent = browse(q)
         val args =
             browseArgs(q).apply {
                 put("Filters", "IsResumable")
                 put("Limit", 4)
-                put(
-                    "SortBy",
-                    "DatePlayed",
-                )
+                put("SortBy", "DatePlayed")
             }
         val resume =
-            if (account.provider == "fnos") {
-                // Some fnOS versions ignore the resumable filter. Sort by the user's last play and
-                // keep only videos with a real saved position. History is optional on this page.
-                args.remove("Filters")
-                args["Limit"] = 16
-                args["EnableUserData"] = true
-                try {
-                    get("Users/${user()}/Items", args)
-                        .getJSONArray("Items")
-                        .objects()
-                        .map(::summary)
-                        .filter {
-                            val position = it.optLong("position_ms")
-                            val duration = it.optLong("duration_ms")
-                            position > 0 && (duration <= 0 || position < duration - 1000)
-                        }
-                } catch (e: MediaServerFailure) {
-                    if (e.code in setOf("Request cancelled", "Server authentication required"))
-                        throw e
-                    null
-                } catch (_: org.json.JSONException) {
-                    null
-                }
-            } else get("Users/${user()}/Items", args).getJSONArray("Items").objects().map(::summary)
-        return JSONObject()
-            .put("capabilities", capabilities())
+            get("Users/${user()}/Items", args).getJSONArray("Items").objects().map(::summary)
+        return home
             .put("total", recent.optInt("total"))
             .put("recent", JSONArray(recent.getJSONArray("entries").objects().take(4)))
-            .apply { if (resume != null) put("resume", JSONArray(resume)) }
-            .put("libraries", JSONArray(libraries.map(::summary)))
-            .put("library_id", library)
+            .put("resume", JSONArray(resume))
+    }
+
+    private fun fnOsHomeItems(path: String, args: Map<String, Any>): List<JSONObject>? =
+        try {
+            get(path, args).getJSONArray("Items").objects().map(::summary).filterNot {
+                it.optBoolean("container")
+            }
+        } catch (e: MediaServerFailure) {
+            if (e.code in setOf("Request cancelled", "Server authentication required")) throw e
+            null
+        } catch (_: org.json.JSONException) {
+            null
+        }
+
+    private fun inProgress(item: JSONObject): Boolean {
+        val position = item.optLong("position_ms")
+        val duration = item.optLong("duration_ms")
+        return position > 0 && (duration <= 0 || position < duration - 1000)
     }
 
     private fun browseArgs(request: JSONObject): LinkedHashMap<String, Any> {
@@ -477,6 +504,24 @@ internal class EmbyClient(
                     !container || data.optJSONObject("ImageTags")?.has("Primary") == true,
                 )
         if (account.provider == "fnos") {
+            if (data.optString("Type") == "Episode") {
+                val season = data.optInt("ParentIndexNumber", -1)
+                val episode = data.optInt("IndexNumber", -1)
+                val number =
+                    if (episode < 0) ""
+                    else
+                        (if (season < 0) "" else "S" + season.toString().padStart(2, '0')) +
+                            "E" +
+                            episode.toString().padStart(2, '0')
+                result.put(
+                    "title",
+                    listOf(number, data.optString("SeriesName"), result.getString("title"))
+                        .filter { it.isNotBlank() }
+                        .distinct()
+                        .joinToString(" · ")
+                        .take(256),
+                )
+            }
             val artwork = fnOsArtwork(data, id)
             if (artwork != null) result.put("cover_art", artwork).put("has_cover", true)
             result.put("collection_type", data.optString("CollectionType"))

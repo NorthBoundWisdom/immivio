@@ -866,6 +866,7 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         thumbnails.cancel()
         if (!closed.get()) {
             CrashRecords.foreground(false)
+            sources.pauseServerPlayback()
             mpv.pause()
             if (signalsReady)
                 emitSignal(

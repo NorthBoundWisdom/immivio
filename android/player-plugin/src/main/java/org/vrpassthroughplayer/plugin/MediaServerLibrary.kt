@@ -108,6 +108,8 @@ internal class MediaServerLibrary(
     @Volatile private var historyAllowed = false
     private val reporter = reporterFactory { historyAllowed }
 
+    fun pausePlayback() = reporter.pause()
+
     fun reportPlayback(raw: String): Boolean = runCatching {
         require(raw.length <= 8192 && !closed)
         val data = JSONObject(raw)
