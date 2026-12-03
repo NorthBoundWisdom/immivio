@@ -518,7 +518,7 @@ func _process_immersive(left: Vector2, right: Vector2, delta: float) -> bool:
 			)
 		if changed:
 			immersive.show_feedback(key, float(host.video.get(key)), host.video.local_uri)
-	if left.length() < 0.3 and right.length() < 0.3:
+	if _two_hand.is_empty() and left.length() < 0.3 and right.length() < 0.3:
 		host.video.commit_immersive_adjustments()
 	if held:
 		_suspend_playback_sticks(host)
@@ -718,18 +718,29 @@ func _handle_two_hand(host: Node3D, inputs: Dictionary) -> bool:
 		and host.input_source.input_focused()
 		and not host.input_source.active_menu()
 		and host.input_source.head_tracked()
-		and host.video.geometry == Geometry.Geometry.FLAT
+		and is_instance_valid(host.video)
+		and is_instance_valid(host.video.get("panel"))
+		and (
+			host.video.geometry == Geometry.Geometry.FLAT
+			or is_instance_valid(host.video.view_camera)
+		)
 		and host.video.panel.visible
 		and not host.video.local_uri.is_empty()
 	)
-	if not _two_hand.is_empty() and (not eligible or _two_hand.uri != host.video.local_uri):
-		if _two_hand.uri == host.video.local_uri and _two_hand.changed:
-			host.presentation_coordinator._save_screen()
-		_two_hand.clear()
+	if (
+		not _two_hand.is_empty()
+		and (
+			not eligible
+			or _two_hand.uri != host.video.local_uri
+			or _two_hand.geometry != host.video.geometry
+		)
+	):
+		_finish_two_hand(host)
 		_await_pinch_release = not points.is_empty()
 		return true
 	if not eligible:
 		return false
+	var flat: bool = host.video.geometry == Geometry.Geometry.FLAT
 	var span := points[0].distance_to(points[1])
 	var middle := (points[0] + points[1]) / 2.0
 	if _two_hand.is_empty():
@@ -740,12 +751,17 @@ func _handle_two_hand(host: Node3D, inputs: Dictionary) -> bool:
 		if span < 0.08 * XRServer.world_scale:
 			_await_pinch_release = true
 			return true
-		var axis: Vector3 = (host.video.panel.global_position - host.eye()).normalized()
+		var axis: Vector3 = (
+			(host.video.panel.global_position - host.eye()).normalized()
+			if flat
+			else -host.video.view_camera.global_basis.z.normalized()
+		)
 		_two_hand = {
 			"span": span,
 			"last_span": span,
 			"middle": middle,
 			"axis": axis,
+			"geometry": host.video.geometry,
 			"scale": host.video.screen_scale,
 			"depth": 0.0,
 			"uri": host.video.local_uri,
@@ -753,16 +769,37 @@ func _handle_two_hand(host: Node3D, inputs: Dictionary) -> bool:
 		}
 		return true
 	var epsilon := 0.015 * XRServer.world_scale
-	if absf(span - float(_two_hand.last_span)) > epsilon:
+	if flat and absf(span - float(_two_hand.last_span)) > epsilon:
 		host.video.set_screen_scale(float(_two_hand.scale) * span / float(_two_hand.span))
 		_two_hand.last_span = span
 		_two_hand.changed = true
 	var depth := (middle - Vector3(_two_hand.middle)).dot(_two_hand.axis)
 	if absf(depth - float(_two_hand.depth)) > epsilon:
-		host.presentation_coordinator._push_screen(depth - float(_two_hand.depth))
+		var movement := depth - float(_two_hand.depth)
+		if flat:
+			host.presentation_coordinator._push_screen(movement)
+		else:
+			# Positive zoom translates the sphere forward along its local -Z.
+			host.video.zoom_view(movement / XRServer.world_scale)
+			immersive.show_feedback("view_zoom", host.video.view_zoom, host.video.local_uri)
 		_two_hand.depth = depth
 		_two_hand.changed = true
 	return true
+
+
+func _finish_two_hand(host: Node3D) -> void:
+	if (
+		not _two_hand.is_empty()
+		and _two_hand.changed
+		and is_instance_valid(host.video)
+		and _two_hand.uri == host.video.local_uri
+		and _two_hand.geometry == host.video.geometry
+	):
+		if host.video.geometry == Geometry.Geometry.FLAT:
+			host.presentation_coordinator._save_screen()
+		else:
+			host.video.commit_immersive_adjustments()
+	_two_hand.clear()
 
 
 func _cancel_pointer(hand: String) -> void:
@@ -798,9 +835,7 @@ func _on_input_session_changed() -> void:
 
 
 func _cancel_tracked_input(host: Node3D) -> void:
-	if not _two_hand.is_empty() and _two_hand.changed and _two_hand.uri == host.video.local_uri:
-		host.presentation_coordinator._save_screen()
-	_two_hand.clear()
+	_finish_two_hand(host)
 	_await_pinch_release = false
 	host.trigger_taps.clear()
 	for hand in host.hand_pointers:

@@ -348,6 +348,14 @@ func run() -> void:
 		movie.layer_shown and backend.draws == 1 and display.shown,
 		"Compatible playback uses the compositor"
 	)
+	var initial_scale := XRServer.world_scale
+	XRServer.world_scale = 2.0
+	layers.tick(movie)
+	check(
+		is_equal_approx(backend.sent[13], 1.0),
+		"A two-unit panel spans one metre in native play space at double world scale"
+	)
+	XRServer.world_scale = initial_scale
 	for i in 20:
 		layers.tick(movie)
 	check(backend.draws == 1, "XR refreshes do not redraw a retained video frame")

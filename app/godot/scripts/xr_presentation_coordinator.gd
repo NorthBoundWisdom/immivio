@@ -226,7 +226,7 @@ func _canvas_menu_anchor_key() -> Array:
 	var pose: Variant = (
 		viewer.panel.global_transform
 		if viewer.geometry == Geometry.Geometry.FLAT
-		else viewer.subtitle_transform().basis
+		else viewer.immersive_menu_basis()
 	)
 	return [
 		viewer.local_uri,
@@ -454,7 +454,7 @@ func _place_menu(menu: Node3D) -> void:
 			pose.basis = facing
 		else:
 			# Use the reset/content gaze, including pitch, but never later head tilt.
-			pose = Transform3D(host.viewer().subtitle_transform().basis.orthonormalized(), eye)
+			pose = Transform3D(host.viewer().immersive_menu_basis(), eye)
 			var distance: float = PlayerMenu.IMMERSIVE_DISTANCE if menu is PlayerMenu else 1.4
 			var drop: float = PlayerMenu.IMMERSIVE_DROP if menu is PlayerMenu else 0.28
 			pose.origin += pose.basis * Vector3(0, -drop, -distance)

@@ -61,7 +61,7 @@ void fragment() {
       (outside_lens(media_direction) || outside_alignment(shown_uv)) ? vec3(0.0) : color_grade(rgb);
   if (!separate_subtitles) {
     if (subtitle_enabled) {
-      vec4 caption = projected_caption(media_direction, eye_index);
+      vec4 caption = projected_caption(media_direction, length(EYE_OFFSET) > 0.0 ? eye_index : -1);
       ALBEDO = caption.rgb + ALBEDO * (1.0 - caption.a);
     }
   }

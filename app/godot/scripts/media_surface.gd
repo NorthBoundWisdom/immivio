@@ -186,7 +186,7 @@ func turn_view(yaw: float, pitch: float) -> void:
 		_center_on_view()
 
 
-## Positive brings the picture nearer.
+## Positive moves the sphere forward, away from the eyes.
 func zoom_view(amount: float) -> void:
 	view_zoom = clampf(view_zoom + amount, ZOOM_LIMITS.x, ZOOM_LIMITS.y)
 	if geometry != Geometry.Geometry.FLAT:
@@ -296,6 +296,15 @@ func subtitle_transform() -> Transform3D:
 	return Transform3D(
 		panel.global_basis * Basis(Vector3.FORWARD, -deg_to_rad(roll)), panel.global_position
 	)
+
+
+## A panorama's visible centre is the forward point on its translated sphere.
+func immersive_menu_basis() -> Basis:
+	var orientation := panel.global_basis.orthonormalized()
+	var frame := orientation * Basis(Vector3.FORWARD, -deg_to_rad(screen_rotation))
+	var offset := orientation * Vector3(view_horizontal, view_vertical, -view_zoom)
+	var forward := (offset - frame.z).normalized()
+	return Basis(Quaternion(-frame.z, forward)) * frame
 
 
 func set_screen_scale(value: float) -> void:

@@ -20,6 +20,7 @@ static func direction(angles: Vector2) -> Vector3:
 
 
 func reset() -> void:
+	centre = Vector2.ZERO
 	_placed = false
 	_moving = false
 

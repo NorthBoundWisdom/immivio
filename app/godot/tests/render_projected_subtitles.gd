@@ -66,8 +66,9 @@ func _run():
 	var source: String = load("res://shaders/video_pair.gdshader").code
 	shader.code = (
 		source
+		. replace("length(EYE_OFFSET) > 0.0", "probe_eye >= 0")
 		. replace("void vertex() {", "uniform int probe_eye = 0;\nvoid vertex() {")
-		. replace("eye_index = int(VIEW_INDEX);", "eye_index = probe_eye;")
+		. replace("eye_index = int(VIEW_INDEX);", "eye_index = max(probe_eye, 0);")
 	)
 	video.material.shader = shader
 	var colour := Image.create(2, 2, false, Image.FORMAT_RGB8)
@@ -85,8 +86,10 @@ func _run():
 	for direction in [0, 1]:
 		video.subtitle_direction = direction
 		for geometry in [1, 2, 3]:
+			head.transform = Transform3D(Basis(), Vector3(0, 1.6, 0))
 			video.geometry = geometry
 			video.test_apply_geometry()
+			video.reset_view()
 			video.panel.visible = true
 			for distance in [0.1, 0.5, 2.0, 10.0]:
 				video.subtitle_distance = distance
@@ -108,23 +111,14 @@ func _run():
 							)
 						)
 				var angle := 2.0 * atan(0.063 / (2.0 * distance))
-				# Reference source-longitude shift, plus the shared video's 50m projection surface.
-				var expected := (
-					360.0
-					* (
-						tan(angle)
-						+ (
-							0.063
-							/ (50.0 * cos(-video.SubtitleDepth.elevation(video.subtitle_position)))
-						)
-					)
-				)
+				# At zero elevation the two glyphs straddle the central view symmetrically.
+				var half_angle := angle / 2.0
+				var expected := 360.0 * (2.0 * tan(half_angle) + 0.063 / (50.0 * cos(half_angle)))
 				var actual := centers[0].x - centers[1].x
-				var expected_y := (
-					360.0
-					* tan(-video.SubtitleDepth.elevation(video.subtitle_position))
-					* (1.0 - 1.0 / cos(angle))
-				)
+				var midpoint := (centers[0].x + centers[1].x) / 2.0
+				if absf(midpoint - viewport.size.x * 0.5) > 2.0:
+					failures.append("Stereo subtitle midpoint moved off the picture centre")
+				var expected_y := 0.0
 				var actual_y := centers[0].y - centers[1].y
 				if absf(actual - expected) > 0.9 or absf(actual_y - expected_y) > 0.4:
 					failures.append("Geometry/parallax mismatch")
@@ -192,10 +186,41 @@ func _run():
 		. _subtitle_material
 		. shader
 		. code
+		. replace("length(EYE_OFFSET) > 0.0", "probe_eye >= 0")
 		. replace("void vertex() {", "uniform int probe_eye = 0;\nvoid vertex() {")
-		. replace("physical_eye = int(VIEW_INDEX);", "physical_eye = probe_eye;")
+		. replace("physical_eye = int(VIEW_INDEX);", "physical_eye = max(probe_eye, 0);")
 	)
 	video._subtitle_material.shader = overlay_probe
+	# A mono viewport reports VIEW_INDEX zero with no eye offset. Use near
+	# subtitles so accidentally applying left-eye disparity moves the glyph visibly.
+	var mono_samples: Array[Dictionary] = []
+	eye.position.x = 0.0
+	video.material.set_shader_parameter("probe_eye", -1)
+	video._subtitle_material.set_shader_parameter("probe_eye", -1)
+	video.subtitle_distance = 0.5
+	video.subtitle_position = 0.0
+	video.subtitle_direction = 0
+	for projection in [1, 2, 3]:
+		video.geometry = projection
+		video.test_apply_geometry()
+		video.reset_view()
+		for roll in [0, 90]:
+			video.set_screen_rotation(roll)
+			video.test_place_caption()
+			video._sync_subtitle_surface()
+			await process_frame
+			await RenderingServer.frame_post_draw
+			await RenderingServer.frame_post_draw
+			var x := centroid(viewport.get_texture().get_image()).x
+			if absf(x - viewport.size.x * 0.5) > 2.0:
+				failures.append(
+					(
+						"Mono caption off centre for projection %d, roll %d: x=%.2f"
+						% [projection, roll, x]
+					)
+				)
+			mono_samples.append({"geometry": projection, "roll": roll, "centroid_x": x})
+	video.set_screen_rotation(0)
 	video.caption.text = "中文 ABC"
 	video.subtitle_distance = 5.0
 	video.subtitle_position = 0.0
@@ -250,6 +275,7 @@ func _run():
 		"state": "passed" if failures.is_empty() else "failed",
 		"samples": samples,
 		"motion_samples": motion_samples,
+		"mono_samples": mono_samples,
 		"roll_samples": roll_samples,
 		"failures": failures,
 		"scope":

@@ -106,8 +106,7 @@ func update_patch(
 	target.set_shader_parameter("subtitle_texture", viewport.get_texture())
 	target.set_shader_parameter("subtitle_enabled", true)
 	target.set_shader_parameter("subtitle_anchor_inverse", anchor.transposed())
-	# The reference moves the right-eye patch left by this complete angular separation.
-	# Do not add it to a separate stereo-projected text plane as well.
+	# Total angular disparity between eyes. The shader centres the pair on the anchor.
 	target.set_shader_parameter("subtitle_parallax", 2.0 * atan(ipd / (2.0 * distance)))
 
 

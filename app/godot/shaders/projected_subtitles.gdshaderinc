@@ -10,10 +10,11 @@ vec4 projected_caption(vec3 direction, int physical_eye) {
     return vec4(0.0);
   }
   vec3 d = normalize(direction);
-  // tool_subembed offsets the already-projected right patch in longitude.
-  // Apply the inverse offset while sampling, including fisheye and 360 source
-  // projections.
-  float longitude = atan(d.x, -d.z) + (physical_eye == 1 ? subtitle_parallax : 0.0);
+  // Inverse sampling shifts each eye by half the disparity about the content centre.
+  float longitude = atan(d.x, -d.z);
+  if (physical_eye >= 0) {
+    longitude += (float(physical_eye) - 0.5) * subtitle_parallax;
+  }
   float radial = sqrt(max(0.0, 1.0 - d.y * d.y));
   d = vec3(radial * sin(longitude), d.y, -radial * cos(longitude));
   vec3 patch = subtitle_anchor_inverse * d;

@@ -21,7 +21,12 @@ class FnOsMediaTest {
         val seasons =
             JSONArray()
                 .put(
-                    JSONObject().put("Id", "season-a").put("Name", "Season 1").put("Type", "Season")
+                    JSONObject()
+                        .put("Id", "season-a")
+                        .put("Name", "Season 1")
+                        .put("Type", "Season")
+                        .put("PrimaryImageTag", "season-art")
+                        .put("PrimaryImageItemId", "poster-owner")
                 )
         val episodes =
             JSONArray(
@@ -62,6 +67,16 @@ class FnOsMediaTest {
                             .put("parent_id", "show")
                     val season = client.browse(query).getJSONArray("entries").getJSONObject(0)
                     assertEquals("Season", season.getString("type"))
+                    assertTrue(season.getBoolean("has_cover"))
+                    val seasonCover = client.cover("season-a", season.getJSONObject("cover_art"))
+                    assertEquals("/Items/poster-owner/Images/Primary", seasonCover.path)
+                    assertTrue("tag=season-art" in seasonCover.query)
+                    val invalidArt = JSONObject(season.getJSONObject("cover_art").toString())
+                    for (tag in listOf("", "  ", "x".repeat(257))) {
+                        assertThrows(MediaServerFailure::class.java) {
+                            client.cover("season-a", invalidArt.put("tag", tag))
+                        }
+                    }
                     query
                         .put("parent_type", "Season")
                         .put("parent_id", season.getString("id"))
@@ -134,7 +149,7 @@ class FnOsMediaTest {
             val path = target.path.removePrefix("/proxy/")
             val auth = headers["x-emby-authorization"].orEmpty()
             val movie =
-                """{"Id":"film","Name":"Example","Type":"Movie","ImageTags":{"Primary":"art"},"UserData":{"PlaybackPositionTicks":${ticks.get()}}}"""
+                """{"Id":"film","Name":"Example","Type":"Movie","ImageTags":{"Thumb":"art"},"UserData":{"PlaybackPositionTicks":${ticks.get()}}}"""
             val json =
                 when {
                     path == "System/Info/Public" -> publicInfo
@@ -150,7 +165,9 @@ class FnOsMediaTest {
                     path == "Users/viewer/Items/film" -> movie
                     path == "Items/film/PlaybackInfo" ->
                         """{"PlaySessionId":"session","MediaSources":$sources}"""
-                    path == "Items/film/Images/Primary" ->
+                    path == "Items/film/Images/Thumb" &&
+                        target.query.contains("tag=art") &&
+                        headers["x-emby-token"] == "fixture" ->
                         return@Fixture MediaServerClientTest.Reply(body = poster)
                     path == "Videos/film/stream" && headers["range"] == "bytes=0-0" ->
                         return@Fixture MediaServerClientTest.Reply(
@@ -207,7 +224,12 @@ class FnOsMediaTest {
                         .getJSONObject(0)
                 assertTrue(item.getBoolean("has_cover"))
                 assertEquals(24000, item.getInt("position_ms"))
-                assertArrayEquals(poster, http.bytes(client.cover("film"), 1024))
+                for (row in listOf(item, client.detail("film"))) {
+                    assertArrayEquals(
+                        poster,
+                        http.bytes(client.cover("film", row.getJSONObject("cover_art")), 1024),
+                    )
+                }
                 val stream = client.stream("film")
                 HttpRangeStreamSource(account) { stream }.use { assertEquals(32L, it.size) }
                 val tracks =

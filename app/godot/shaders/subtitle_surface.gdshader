@@ -12,8 +12,9 @@ void vertex() {
   physical_eye = int(VIEW_INDEX);
 }
 void fragment() {
-  vec4 result =
-      caption_composite(vec3(0.0), 0.0, projected_caption(subtitle_direction, physical_eye));
+  vec4 result = caption_composite(
+      vec3(0.0), 0.0,
+      projected_caption(subtitle_direction, length(EYE_OFFSET) > 0.0 ? physical_eye : -1));
   if (bitmap_enabled) {
     vec2 pos = (UV - bitmap_rect.xy) / bitmap_rect.zw;
     if (any(lessThan(pos, vec2(0.0))) || any(greaterThan(pos, vec2(1.0))))

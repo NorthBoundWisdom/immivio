@@ -208,6 +208,7 @@ internal class MediaServerLibrary(
                                                 client,
                                                 http,
                                                 req.getString("scene_id"),
+                                                req.optJSONObject("cover_art"),
                                             )
                                         else -> throw MediaServerFailure("Invalid server request")
                                     }
@@ -258,6 +259,7 @@ internal class MediaServerLibrary(
         client: MediaLibraryClient,
         http: MediaServerHttp,
         id: String,
+        artwork: JSONObject?,
     ): JSONObject {
         mediaRequire(id.matches(Regex("[A-Za-z0-9-]{1,64}")))
         val directory = File(app.cacheDir, "media-servers/${account.id}").apply { mkdirs() }
@@ -266,7 +268,7 @@ internal class MediaServerLibrary(
             val bitmap = runCatching {
                 decodeCover(
                     http.bytes(
-                        client.cover(id),
+                        if (artwork == null) client.cover(id) else client.cover(id, artwork),
                         8 * 1024 * 1024,
                     )
                 )

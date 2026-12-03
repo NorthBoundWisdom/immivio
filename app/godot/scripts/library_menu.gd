@@ -2182,23 +2182,25 @@ func _draw_rows() -> void:
 				if selecting
 				else bool(row.get("selected", false))
 			)
+			var picture: Texture2D
+			if (
+				(section == Section.LOCAL and str(row.get("icon", "")) == "video")
+				or (
+					section == Section.MEDIA_SERVER
+					and (row.has("scene") or row.has("container_node") or row.has("library"))
+				)
+			):
+				picture = _picture(row)
 			_row_button(
 				ROW_BASE + k,
 				str(row.title),
 				"" if row.get("about_info", false) else str(row.get("detail", "")),
 				("check" if selected else "circle") if selecting else str(row.get("icon", "video")),
-				Vector2(ROW_CENTRE_X, row_top - k * _pitch()),
+				centre,
 				selected,
-				bool(row.get("stack_detail", false))
+				bool(row.get("stack_detail", false)),
+				picture
 			)
-			if section == Section.LOCAL and str(row.get("icon", "")) == "video":
-				var picture := _picture(row)
-				if picture:
-					var preview := _quad(
-						Vector2(0.072, 0.052), Vector3(-0.565, 0, 0.008), Color.WHITE, 14
-					)
-					_show_picture(preview, picture)
-					_buttons.back().node.add_child(preview)
 			if bool(row.get("about_info", false)):
 				_buttons.back().enabled = false
 				_buttons.back()["keep_visible"] = true
@@ -2526,7 +2528,7 @@ func _show_picture(area: MeshInstance3D, texture: Texture2D) -> void:
 
 ## Cached local/played frame, or the cover a DLNA server offers.
 func _picture(row: Dictionary) -> Texture2D:
-	if row.has("scene"):
+	if row.has("scene") or row.has("container_node") or row.has("library"):
 		var server_picture: Texture2D = server_browser.cover(row)
 		return server_picture if server_picture else Thumbnails.texture(str(row.get("uri", "")))
 	var cover := str(row.get("cover", ""))
@@ -2633,7 +2635,8 @@ func _row_button(
 	icon: String,
 	centre: Vector2,
 	selected: bool,
-	stack_detail: bool = false
+	stack_detail: bool = false,
+	picture: Texture2D = null
 ) -> void:
 	if section == Section.SETTINGS:
 		_control_button(target, title, centre, BODY_WIDTH, true, "", false, _list)
@@ -2660,13 +2663,20 @@ func _row_button(
 	)
 	if stack_detail:
 		label.position.y = .019
-	_icon(
-		icon,
-		Vector3(-0.565, 0, 0.004),
-		CONTROL_ICON_SIZE if section == Section.SETTINGS else 0.045,
-		_buttons.back().foreground,
-		node
-	)
+	if picture:
+		var preview := _quad(Vector2(0.072, 0.052), Vector3(-0.565, 0, 0.008), Color.WHITE, 14)
+		_show_picture(preview, picture)
+		if section == Section.MEDIA_SERVER:
+			server_browser.fit_picture(preview, picture, preview.mesh.size)
+		node.add_child(preview)
+	else:
+		_icon(
+			icon,
+			Vector3(-0.565, 0, 0.004),
+			CONTROL_ICON_SIZE if section == Section.SETTINGS else 0.045,
+			_buttons.back().foreground,
+			node
+		)
 	if not detail.is_empty():
 		var info := _label(
 			_fit_title(detail, "", 1.08, 14) if stack_detail else detail,
