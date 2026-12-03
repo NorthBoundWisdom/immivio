@@ -6,6 +6,20 @@
 
 Newest first, with the main changes that affect everyday use. Unreleased items are not yet part of a public release. Versions 0.6.0 and earlier belong to the original project. Photo viewing, cloud drives and AI 3D conversion appear only as historical features and were removed later; see the [README](README.md) for current capabilities.
 
+## 1.0.6 — 2026-12-04
+
+**中文**
+
+- 修复飞牛影视（fnOS）片源不显示海报的问题，并在媒体服务器列表视图中按比例显示封面。
+- 修复沉浸视频（180°/360°）中字幕与菜单整体偏移的问题，双目字幕改为对称视差，重居中同步重置字幕跟随朝向，并修正原生合成层的缩放换算。
+- 180°/360° 与鱼眼沉浸视频支持双手捏合前后移动调节景深/缩放。
+
+**English**
+
+- Fixed missing posters for fnOS media servers and added aspect-fitted cover thumbnails in media-server list view.
+- Fixed off-center captions and menus in immersive (180°/360°) videos with symmetric stereo subtitle parallax, recenter subtitle-follow reset, and corrected OpenXR composition-layer world-scale handling.
+- Added two-hand push/pull depth zoom along gaze for 180°, 360°, and fisheye immersive videos.
+
 ## 1.0.5 — 2026-12-02
 
 **中文**
