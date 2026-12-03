@@ -277,7 +277,30 @@ func _run() -> void:
 		menu.global_transform.is_equal_approx(stable_pose),
 		"Immersive controls do not chase later head tilt"
 	)
+	video.set_immersive_adjustment("view_horizontal", 0.25)
+	main._update_player_menu_anchor()
+	var picture_centre: Vector3 = video.panel.to_global(Vector3.FORWARD * video.SPHERE_RADIUS)
+	check(
+		(-menu.global_basis.z).normalized().is_equal_approx(
+			(picture_centre - camera.global_position).normalized()
+		),
+		"Immersive controls face the translated picture centre"
+	)
+	video.set_screen_rotation(35.0)
+	var unscaled_menu: Basis = video.immersive_menu_basis()
+	video.panel.scale = Vector3(2.0, 0.75, 1.5)
+	check(
+		video.immersive_menu_basis().is_equal_approx(unscaled_menu),
+		"Panorama mesh scale preserves menu orientation"
+	)
+	video.panel.scale = Vector3.ONE
+	video.set_screen_rotation(0.0)
+	video.subtitle_follow.tick(Vector3.LEFT, 1.0)
 	video.reset_view()
+	check(
+		video.subtitle_follow.centre.is_zero_approx(),
+		"Recenter clears the old caption-follow heading"
+	)
 	main._update_player_menu_anchor()
 	check(
 		menu.global_basis.z.is_equal_approx(camera.global_basis.z),

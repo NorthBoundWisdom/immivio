@@ -48,6 +48,13 @@ func check(value: bool, label: String) -> void:
 		failures.append(label)
 
 
+func row_images(menu: Node3D) -> Array:
+	var row: Dictionary = menu.controls_snapshot().filter(func(b): return b.target == Menu.ROW_BASE)[0]
+	return row.node.children.filter(
+		func(child): return child.kind == "MeshInstance3D" and child.visible
+	)
+
+
 func _initialize() -> void:
 	if not preload("res://tests/support/test_result.gd").prepare(self):
 		return
@@ -244,6 +251,48 @@ func _run() -> void:
 		b.pending.values().any(func(req): return req.action == "cover" and req.scene_id == "49"),
 		"page two requests its cover"
 	)
+	b.cancel()
+	var cover_art := {"id": "poster-owner", "type": "Primary", "tag": "season-art"}
+	b.server = {"id": "srv", "provider": "fnos"}
+	b.entries = [{"id": "season", "title": "Season", "container": true, "cover_art": cover_art}]
+	menu.list_view = true
+	menu.refresh()
+	var poster_request: int = platform.next
+	check(
+		platform.requests[poster_request].get("cover_art", {}) == cover_art,
+		"List view requests the referenced fnOS poster"
+	)
+	var fallback := row_images(menu)
+	check(
+		fallback.size() == 1 and fallback[0].material_override.kind == "StandardMaterial3D",
+		"Pending poster shows one fallback icon"
+	)
+	for size in [Vector2i(12, 18), Vector2i(47, 20)]:
+		var poster := Image.create(size.x, size.y, false, Image.FORMAT_RGB8)
+		poster.fill(Color.BLUE)
+		var path := OS.get_user_data_dir().path_join("poster-%d.jpg" % size.x)
+		poster.save_jpg(path)
+		platform.answer(poster_request, {"path": path})
+		var images := row_images(menu)
+		var texture: Texture2D = b.cover(menu.rows[0])
+		check(
+			(
+				images.size() == 1
+				and texture != null
+				and texture.get_size() == Vector2(size)
+				and (
+					images[0].material_override.get("surface_texture_id")
+					== texture.get_instance_id()
+				)
+				and is_equal_approx(images[0].mesh.size.aspect(), Vector2(size).aspect())
+			),
+			"List row shows only its aspect-fitted %s poster" % size
+		)
+		if size == Vector2i(12, 18):
+			b.entries = [{"id": "wide", "title": "Wide movie", "cover_art": cover_art}]
+			menu.refresh()
+			poster_request = platform.next
+	menu.list_view = false
 	b.cancel()
 	b.view = "servers"
 	b.servers = [{"id": "srv", "name": "Test"}]

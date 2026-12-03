@@ -477,6 +477,8 @@ internal class EmbyClient(
                     !container || data.optJSONObject("ImageTags")?.has("Primary") == true,
                 )
         if (account.provider == "fnos") {
+            val artwork = fnOsArtwork(data, id)
+            if (artwork != null) result.put("cover_art", artwork).put("has_cover", true)
             result.put("collection_type", data.optString("CollectionType"))
             if (userData.has("PlaybackPositionTicks") || userData.has("Played"))
                 result.put("server_position", true)
@@ -592,6 +594,36 @@ internal class EmbyClient(
                 }
         }
         return result.put("versions", JSONArray(versions))
+    }
+
+    private fun fnOsArtwork(data: JSONObject, id: String): JSONObject? {
+        fun image(owner: String, type: String, tag: String): JSONObject? {
+            if (tag.isBlank() || tag.length > 256 || runCatching { mediaId(owner) }.isFailure)
+                return null
+            return JSONObject().put("id", owner).put("type", type).put("tag", tag)
+        }
+        val tags = data.optJSONObject("ImageTags")
+        return image(id, "Primary", tags?.optString("Primary").orEmpty())
+            ?: image(
+                data.optString("PrimaryImageItemId").ifBlank { id },
+                "Primary",
+                data.optString("PrimaryImageTag"),
+            )
+            ?: image(id, "Thumb", tags?.optString("Thumb").orEmpty())
+            ?: image(id, "Backdrop", data.optJSONArray("BackdropImageTags")?.optString(0).orEmpty())
+            ?: image(data.optString("SeriesId"), "Primary", data.optString("SeriesPrimaryImageTag"))
+    }
+
+    override fun cover(id: String, artwork: JSONObject): URI {
+        if (account.provider != "fnos") return cover(id)
+        val owner = mediaId(artwork.getString("id"))
+        val type = artwork.getString("type")
+        val tag = artwork.getString("tag")
+        mediaRequire(
+            type in setOf("Primary", "Thumb", "Backdrop") && tag.isNotBlank() && tag.length <= 256
+        )
+        val args = mapOf("maxWidth" to 512, "quality" to 85, "tag" to tag)
+        return account.endpoint("Items/$owner/Images/$type?" + mediaQuery(args))
     }
 
     override fun cover(id: String): URI =

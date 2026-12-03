@@ -2379,6 +2379,11 @@ func set_stereo_alignment(key: String, value: float) -> bool:
 	return true
 
 
+func reset_view() -> void:
+	super.reset_view()
+	subtitle_follow.reset()
+
+
 func zoom_view(amount: float) -> void:
 	super(amount)
 	if geometry != Geometry.Geometry.FLAT:

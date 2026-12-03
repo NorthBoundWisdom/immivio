@@ -413,9 +413,13 @@ func tick(video: Node3D) -> void:
 					return
 		route = "fisheye" if lens else "picture"
 	var geometry: Dictionary = video.composition_geometry()
+	# The native provider submits metres in the OpenXR play space. Undo the
+	# same recenter transform and scale used to place tracked nodes in the scene.
+	var world_from_play := origin.global_transform * XRServer.get_reference_frame()
+	world_from_play.basis = world_from_play.basis.scaled_local(Vector3.ONE * XRServer.world_scale)
 	var values := Layout.layers(
 		geometry,
-		origin.global_transform,
+		world_from_play,
 		video.geometry,
 		video.fisheye_fov,
 		video.stereo_sbs,

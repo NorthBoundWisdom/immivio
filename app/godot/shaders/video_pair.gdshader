@@ -168,7 +168,9 @@ void fragment() {
     ALPHA = alpha_enabled || packed_alpha ? 0.0 : 1.0;
   }
   if (!separate_subtitles) {
-    vec4 composed = caption_composite(ALBEDO, ALPHA, projected_caption(media_direction, eye_index));
+    vec4 composed = caption_composite(
+        ALBEDO, ALPHA,
+        projected_caption(media_direction, length(EYE_OFFSET) > 0.0 ? eye_index : -1));
     ALBEDO = composed.rgb;
     ALPHA = composed.a;
   }

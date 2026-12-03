@@ -1480,8 +1480,14 @@ func _navigation() -> Array:
 	return ["home", "all"] + capabilities.get("navigation", []).slice(0, 3)
 
 
+func _cover_node(row: Dictionary) -> Dictionary:
+	if row.has("library"):
+		return row.library if row.library.get("has_cover", false) else {}
+	return row.get("scene", row.get("container_node", {}))
+
+
 func cover(row: Dictionary) -> Texture2D:
-	var node: Dictionary = row.get("scene", row.get("container_node", {}))
+	var node: Dictionary = _cover_node(row)
 	if node.is_empty() or not node.get("has_cover", true):
 		return null
 	var id := str(node.id)
@@ -1504,16 +1510,19 @@ func cover(row: Dictionary) -> Texture2D:
 		and active.size() < 2
 		and not active.any(func(p): return p.scene_id == id)
 	):
-		request("cover", {"scene_id": id})
+		var payload := {"scene_id": id}
+		if node.has("cover_art"):
+			payload.cover_art = node.cover_art
+		request("cover", payload)
 	return null
 
 
 func prioritize_covers() -> void:
 	var visible_ids: Array[String] = []
-	if view in ["scenes", "home"]:
+	if view in ["scenes", "home", "libraries"]:
 		var first: int = menu._first_line() * menu._cols()
 		for row in menu.rows.slice(first, first + menu._drawn_slots()):
-			var node: Dictionary = row.get("scene", row.get("container_node", {}))
+			var node: Dictionary = _cover_node(row)
 			if not node.is_empty():
 				visible_ids.append(str(node.id))
 	elif view == "detail" and not detail.is_empty():
@@ -1526,7 +1535,7 @@ func prioritize_covers() -> void:
 			pending.erase(id)
 
 
-func _fit_picture(picture: MeshInstance3D, texture: Texture2D, area: Vector2) -> void:
+func fit_picture(picture: MeshInstance3D, texture: Texture2D, area: Vector2) -> void:
 	var size := texture.get_size()
 	if size.x > 0 and size.y > 0:
 		picture.mesh.size = size * minf(area.x / size.x, area.y / size.y)
@@ -1547,7 +1556,7 @@ func tile(target: int, row: Dictionary, center: Vector2) -> void:
 	var texture := cover(row)
 	if texture:
 		menu._show_picture(picture, texture)
-		_fit_picture(picture, texture, Vector2(menu.TILE_SIZE.x - .022, menu.TILE_SIZE.y - .078))
+		fit_picture(picture, texture, Vector2(menu.TILE_SIZE.x - .022, menu.TILE_SIZE.y - .078))
 	else:
 		menu._icon(str(row.get("icon", "video")), Vector3(0, 0.026, 0.006), 0.064, menu.MUTED, node)
 	menu._tips[target] = str(row.title)
@@ -1847,7 +1856,7 @@ func _draw_home() -> void:
 		var texture := cover(row)
 		if texture:
 			menu._show_picture(frame, texture)
-			_fit_picture(frame, texture, Vector2(0.18, 0.14))
+			fit_picture(frame, texture, Vector2(0.18, 0.14))
 		else:
 			menu._icon("video", Vector3(-0.5, 0, 0.005), 0.055, menu.MUTED, node)
 		var title: Label3D = menu._label(
@@ -1942,10 +1951,8 @@ func _draw_detail() -> void:
 		Vector2(0.32, 0.38), Vector2(-0.30, -0.035), menu.TILE
 	)
 	if texture:
-		var material = menu._material(Color.WHITE, 12)
-		material.albedo_texture = texture
-		panel.material_override = material
-		_fit_picture(panel, texture, Vector2(0.32, 0.38))
+		menu._show_picture(panel, texture)
+		fit_picture(panel, texture, Vector2(0.32, 0.38))
 	var description: Label3D = menu._label(
 		str(detail.get("description", "")).left(100), Vector3(-0.3, -0.265, 0.004), 14
 	)

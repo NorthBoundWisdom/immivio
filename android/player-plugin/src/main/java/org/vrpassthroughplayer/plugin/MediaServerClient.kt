@@ -210,7 +210,8 @@ internal class MediaServerHttp(
                             // MediaBrowser header.
                             if (account.provider != "emby")
                                 authorization += ", Token=\"${account.key}\""
-                            else c.setRequestProperty("X-Emby-Token", account.key)
+                            if (account.provider != "jellyfin")
+                                c.setRequestProperty("X-Emby-Token", account.key)
                         }
                         c.setRequestProperty(
                             if (account.provider == "fnos") "X-Emby-Authorization"
@@ -338,6 +339,8 @@ internal interface MediaLibraryClient {
     fun detail(id: String): JSONObject
 
     fun cover(id: String): URI
+
+    fun cover(id: String, artwork: JSONObject): URI = cover(id)
 
     fun coverFallback(id: String): MediaCover? = null
 

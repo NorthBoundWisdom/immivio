@@ -355,6 +355,65 @@ func playback_checks() -> void:
 		is_equal_approx(app.video.screen_scale, baseline * 1.5) and not app.player_menu.visible,
 		"Losing a pinch freezes edits without opening controls"
 	)
+	hands.right_hand.down = false
+	app._dispatch_hand_input(hands)
+	var original_world_scale := XRServer.world_scale
+	XRServer.world_scale = 2.0
+	for projection in [1, 2, 3]:
+		app.video.set_projection(projection)
+		app.video.view_camera.rotation.y = 0.7
+		app.video.reset_view()
+		var forward: Vector3 = -app.video.view_camera.global_basis.z
+		var flat_scale: float = app.video.screen_scale
+		for side in hands:
+			hands[side] = {"source": "hand", "pressed": true, "down": true}
+			var x := 0.2 if side == "right_hand" else -0.2
+			app.hand_pointers[side].ray = [Vector3(x, 1, -0.5), forward]
+		app._dispatch_hand_input(hands)
+		for side in hands:
+			hands[side].pressed = false
+			app.hand_pointers[side].ray[0].x *= 1.5
+			app.hand_pointers[side].ray[0] += forward * 0.02
+		app._dispatch_hand_input(hands)
+		check(is_zero_approx(app.video.view_zoom), "Sub-threshold immersive movement is ignored")
+		for side in hands:
+			app.hand_pointers[side].ray[0] += forward * 0.38
+		app._dispatch_hand_input(hands)
+		check(
+			is_equal_approx(app.video.view_zoom, 0.2),
+			"Two pinches push the panorama along gaze in physical metres"
+		)
+		for side in hands:
+			app.hand_pointers[side].ray[0] -= forward * 0.6
+		app._dispatch_hand_input(hands)
+		check(
+			(
+				is_equal_approx(app.video.view_zoom, -0.1)
+				and is_equal_approx(app.video.screen_scale, flat_scale)
+			),
+			"Pull reverses immersive zoom and span preserves flat size"
+		)
+		for side in hands:
+			hands[side].down = false
+			hands[side].released = true
+		app._dispatch_hand_input(hands)
+		check(not app.player_menu.visible, "Ending two-hand zoom consumes pinch releases")
+	var camera: Camera3D = app.video.view_camera
+	app.video.view_camera = null
+	var last_zoom: float = app.video.view_zoom
+	for side in hands:
+		hands[side] = {"source": "hand", "pressed": true, "down": true}
+	app._dispatch_hand_input(hands)
+	for side in hands:
+		hands[side].pressed = false
+		app.hand_pointers[side].ray[0] += Vector3.FORWARD
+	app._dispatch_hand_input(hands)
+	check(
+		is_equal_approx(app.video.view_zoom, last_zoom),
+		"Two pinches without an immersive camera leave zoom unchanged"
+	)
+	app.video.view_camera = camera
+	XRServer.world_scale = original_world_scale
 	app.video.local_uri = ""
 	app.test_update_hand_input(10.0)
 	check(
