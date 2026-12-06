@@ -42,14 +42,7 @@ class DebugDiagnosticsReceiver : BroadcastReceiver() {
                                             "org.vrpassthroughplayer.plugin.MpvDiagnosticActivity",
                                         )
                                 } else {
-                                    Intent(Intent.ACTION_MAIN)
-                                        .setClassName(
-                                            context.packageName,
-                                            "com.godot.game.GodotAppLauncher",
-                                        )
-                                        .addCategory(
-                                            "org.khronos.openxr.intent.category.IMMERSIVE_HMD"
-                                        )
+                                    PlayerLaunchIntent.forContext(context)
                                 }
                             context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             report.put(

@@ -2,9 +2,12 @@ package org.vrpassthroughplayer.plugin
 
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.PermissionInfo
 import android.opengl.EGL14
 import android.opengl.GLES30
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.format.DateFormat
@@ -28,6 +31,7 @@ import org.json.JSONObject
 
 class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     private val closed = AtomicBoolean(false)
+    private val handTrackingPermissionRequested = AtomicBoolean(false)
     private var presenceMonitor: HeadsetPresenceMonitor? = null
     private var nativeWearerPresent = true // Main thread only.
     private var openxrWearerPresent = true // Main thread only.
@@ -741,12 +745,13 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         permissions: Array<String?>?,
         grantResults: IntArray?,
     ) {
+        if (requestCode == PICO_HAND_TRACKING_REQUEST) return
         if (!closed.get())
             sources.onPermissionResult(
                 requestCode,
                 grantResults != null &&
                     grantResults.isNotEmpty() &&
-                    grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED },
+                    grantResults.all { it == PackageManager.PERMISSION_GRANTED },
             )
     }
 
@@ -858,6 +863,32 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
                             .also { it.start() }
                 }
             }
+            requestPicoHandTrackingPermissionIfNeeded()
+        }
+    }
+
+    private fun requestPicoHandTrackingPermissionIfNeeded() {
+        if (closed.get() || !UsbAccessPolicy.pico(Build.MANUFACTURER, Build.BRAND)) return
+        val host = activity ?: return
+        val declaredDangerous = runCatching {
+            host.packageManager.getPermissionInfo(PICO_HAND_TRACKING_PERMISSION, 0).protection ==
+                PermissionInfo.PROTECTION_DANGEROUS
+        }
+            .getOrDefault(false)
+        if (!declaredDangerous) return
+        if (
+            host.checkSelfPermission(PICO_HAND_TRACKING_PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        if (handTrackingPermissionRequested.compareAndSet(false, true)) {
+            runCatching {
+                host.requestPermissions(
+                    arrayOf(PICO_HAND_TRACKING_PERMISSION),
+                    PICO_HAND_TRACKING_REQUEST,
+                )
+            }
         }
     }
 
@@ -914,5 +945,10 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
             mpv.shutdown()
             sources.close()
         }
+    }
+
+    companion object {
+        private const val PICO_HAND_TRACKING_PERMISSION = "com.picovr.permission.HAND_TRACKING"
+        private const val PICO_HAND_TRACKING_REQUEST = 0x5663
     }
 }

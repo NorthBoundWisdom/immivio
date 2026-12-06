@@ -6,12 +6,40 @@ import xml.etree.ElementTree as ET
 
 ANDROID = "{http://schemas.android.com/apk/res/android}"
 ACTIVITY = "org.vrpassthroughplayer.plugin.ExternalPlaybackActivity"
+LEGACY_TRAMPOLINE = "org.vrpassthroughplayer.plugin.ImmivioLauncherActivity"
+GODOT_APP = "com.godot.game.GodotApp"
+IMMERSIVE_HMD = "org.khronos.openxr.intent.category.IMMERSIVE_HMD"
+PICO_HAND_TRACKING_PERMISSION = "com.picovr.permission.HAND_TRACKING"
 
 
-def verify_tree(root):
+def _is_launcher_filter(group):
+    actions = {node.get(ANDROID + "name") for node in group.findall("action")}
+    categories = {node.get(ANDROID + "name") for node in group.findall("category")}
+    return (
+        "android.intent.action.MAIN" in actions
+        and "android.intent.category.LAUNCHER" in categories
+    )
+
+
+def _is_pico_vr_manifest(root):
+    for meta in root.findall("./application/meta-data"):
+        if (
+            meta.get(ANDROID + "name") == "pvr.app.type"
+            and meta.get(ANDROID + "value") == "vr"
+        ):
+            return True
+    return False
+
+
+def verify_tree(root, *, vendor=None):
     if root.tag != "manifest":
         raise ValueError("Expected an Android manifest root")
     activities = root.findall("./application/activity")
+    aliases = root.findall("./application/activity-alias")
+    if any(item.get(ANDROID + "name") == LEGACY_TRAMPOLINE for item in activities):
+        raise ValueError(
+            "PICO builds must not declare the legacy NoDisplay launcher trampoline"
+        )
     entries = [item for item in activities if item.get(ANDROID + "name") == ACTIVITY]
     if len(entries) != 1 or entries[0].get(ANDROID + "exported") != "true":
         raise ValueError("Exactly one exported external playback entry is required")
@@ -55,15 +83,52 @@ def verify_tree(root):
         raise ValueError(
             "External video filters differ from the narrow network/local/SEND contract"
         )
-    if any(
-        item.get(ANDROID + "name") == "android.permission.REQUEST_INSTALL_PACKAGES"
-        for item in root.findall("uses-permission")
-    ):
+    permissions = {
+        item.get(ANDROID + "name") for item in root.findall("uses-permission")
+    }
+    if "android.permission.REQUEST_INSTALL_PACKAGES" in permissions:
         raise ValueError("The player must not request APK installation permission")
+    is_pico = _is_pico_vr_manifest(root)
+    if vendor == "Pico" and not is_pico:
+        raise ValueError("PICO manifest must declare pvr.app.type=vr")
+    if is_pico:
+        if PICO_HAND_TRACKING_PERMISSION not in permissions:
+            raise ValueError("PICO manifest must declare PICO hand-tracking permission")
+        launchers = [
+            (component.tag, component)
+            for component in (*activities, *aliases)
+            if any(_is_launcher_filter(f) for f in component.findall("intent-filter"))
+        ]
+        if len(launchers) != 1:
+            raise ValueError(
+                "PICO manifest must expose exactly one MAIN/LAUNCHER entry"
+            )
+        tag, entry = launchers[0]
+        if (
+            tag != "activity"
+            or entry.get(ANDROID + "name") != GODOT_APP
+            or entry.get(ANDROID + "exported") != "true"
+        ):
+            raise ValueError(
+                "PICO launcher must be the concrete exported GodotApp activity"
+            )
+        launcher_filters = [
+            group
+            for group in entry.findall("intent-filter")
+            if _is_launcher_filter(group)
+        ]
+        if not any(
+            IMMERSIVE_HMD
+            in {node.get(ANDROID + "name") for node in group.findall("category")}
+            for group in launcher_filters
+        ):
+            raise ValueError(
+                "PICO launcher intent-filter must include IMMERSIVE_HMD"
+            )
 
 
-def verify(path):
-    verify_tree(ET.parse(path).getroot())
+def verify(path, *, vendor=None):
+    verify_tree(ET.parse(path).getroot(), vendor=vendor)
 
 
 def _qualified(name, namespaces):
@@ -157,7 +222,7 @@ def parse_xmltree(text):
     return root
 
 
-def verify_xmltree(text):
+def verify_xmltree(text, *, vendor=None):
     root = parse_xmltree(text)
-    verify_tree(root)
+    verify_tree(root, vendor=vendor)
     return root

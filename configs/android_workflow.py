@@ -38,6 +38,7 @@ BUILD_INPUTS = (
     "android/settings.gradle",
     "android/gradle/libs.versions.toml",
     "android/gradle/dependency-cache.gradle",
+    "android/gradle/pico-launcher.gradle",
     "third_party/mpv/manifest.json",
     "third_party/mpv/source-build.json",
     "tools/build_patched_mpv.py",

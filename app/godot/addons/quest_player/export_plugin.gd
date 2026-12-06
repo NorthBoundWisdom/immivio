@@ -23,13 +23,25 @@ class QuestPlayerExport:
 	func _supports_platform(platform: EditorExportPlatform) -> bool:
 		return platform is EditorExportPlatformAndroid
 
+	func _get_android_manifest_element_contents(
+		_platform: EditorExportPlatform, _debug: bool
+	) -> String:
+		return manifest_entries(bool(get_option("xr_features/enable_pico_plugin")))
+
+	static func manifest_entries(pico: bool) -> String:
+		if not pico:
+			return ""
+		return """
+    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
+"""
+
 	func _get_android_manifest_application_element_contents(
 		_platform: EditorExportPlatform, _debug: bool
 	) -> String:
 		return application_entries(bool(get_option("xr_features/enable_pico_plugin")))
 
-	static func application_entries(pico: bool) -> String:
-		var external := """
+	static func application_entries(_pico: bool) -> String:
+		return """
         <activity android:name="org.vrpassthroughplayer.plugin.ExternalPlaybackActivity"
             android:exported="true" android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Material.NoActionBar">
@@ -52,22 +64,6 @@ class QuestPlayerExport:
             </intent-filter>
         </activity>
 """
-		if not pico:
-			return external
-		return (
-			external
-			+ """
-        <activity android:name="org.vrpassthroughplayer.plugin.ImmivioLauncherActivity"
-            android:exported="true" android:noHistory="true"
-            android:theme="@android:style/Theme.NoDisplay">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-"""
-		)
 
 	func _get_android_libraries(_platform: EditorExportPlatform, debug: bool) -> PackedStringArray:
 		return PackedStringArray(

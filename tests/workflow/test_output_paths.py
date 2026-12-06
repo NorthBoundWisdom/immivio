@@ -177,7 +177,7 @@ class OutputLayout(unittest.TestCase):
         for error in (False, True):
             visited = []
 
-            def inspect(_apk, _env, _sdk, directory):
+            def inspect(_apk, _env, _sdk, directory, *, vendor=None):
                 visited.append(directory)
                 (directory / "libmpv.so").write_bytes(b"ELF")
                 if error:
