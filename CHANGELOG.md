@@ -6,6 +6,18 @@
 
 Newest first, with the main changes that affect everyday use. Unreleased items are not yet part of a public release. Versions 0.6.0 and earlier belong to the original project. Photo viewing, cloud drives and AI 3D conversion appear only as historical features and were removed later; see the [README](README.md) for current capabilities.
 
+## 1.0.7 — 2026-12-07
+
+**中文**
+
+- 修复 PICO 安装包通过无界面中转 Activity 二次跳转启动导致 PICO OS 6（如 PICO Space Pro）重复拦截或无法进入应用的问题，改为由单一实体 `GodotApp` 入口直接启动，并补充 PICO 手势追踪权限声明与运行时申请。
+- 修复飞牛影视（fnOS）首页“继续观看”与下一集展示，以及暂停/退出时的播放进度回传同步。
+
+**English**
+
+- Replaced the two-hop PICO `Theme.NoDisplay` launcher trampoline with direct single-activity launch via `GodotApp` to fix launch interception and handoff issues on PICO OS 6 (such as PICO Space Pro), and added PICO hand-tracking permission declaration and runtime request.
+- Fixed fnOS continue watching and next-up home items along with playback progress synchronization on pause and stop.
+
 ## 1.0.6 — 2026-12-04
 
 **中文**
