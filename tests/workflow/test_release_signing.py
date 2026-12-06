@@ -36,7 +36,7 @@ class ReleaseSigning(unittest.TestCase):
             outputs.append(output)
             (logs / log).write_text("Export completed\n")
 
-        def inspect(output, env, sdk):
+        def inspect(output, env, sdk, *, vendor=None):
             (logs / "base-apk-signature.log").write_text(
                 f"Verifies\n{prefix} certificate SHA-256 digest: {actual}\n"
             )

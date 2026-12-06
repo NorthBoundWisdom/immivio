@@ -99,4 +99,16 @@ class ExternalPlaybackTest {
         leases.close()
         assertEquals(8, closed)
     }
+
+    @Test
+    fun playerLaunchIntentTargetsConcreteGodotAppWhenExported() {
+        assertEquals(
+            "com.godot.game.GodotApp",
+            PlayerLaunchIntent.componentClassName(godotAppExported = true),
+        )
+        assertEquals(
+            "com.godot.game.GodotAppLauncher",
+            PlayerLaunchIntent.componentClassName(godotAppExported = false),
+        )
+    }
 }

@@ -80,6 +80,106 @@ class ExternalManifest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         manifest.verify(path)
 
+    def test_pico_manifest_requires_single_concrete_godot_app_launcher_and_hand_permission(
+        self,
+    ):
+        external = (
+            '<activity android:name="'
+            + manifest.ACTIVITY
+            + '" android:exported="true">'
+            '<intent-filter><action android:name="android.intent.action.VIEW"/>'
+            '<category android:name="android.intent.category.DEFAULT"/>'
+            '<data android:scheme="http"/><data android:scheme="https"/>'
+            '<data android:mimeType="video/*"/></intent-filter>'
+            '<intent-filter><action android:name="android.intent.action.VIEW"/>'
+            '<category android:name="android.intent.category.DEFAULT"/>'
+            '<data android:scheme="content"/><data android:scheme="file"/>'
+            '<data android:mimeType="video/*"/><data android:mimeType="application/octet-stream"/></intent-filter>'
+            '<intent-filter><action android:name="android.intent.action.SEND"/>'
+            '<category android:name="android.intent.category.DEFAULT"/>'
+            '<data android:mimeType="video/*"/><data android:mimeType="application/octet-stream"/></intent-filter>'
+            "</activity>"
+        )
+        valid_godot = (
+            '<activity android:name="com.godot.game.GodotApp" android:exported="true">'
+            '<intent-filter><action android:name="android.intent.action.MAIN"/>'
+            '<category android:name="android.intent.category.DEFAULT"/>'
+            '<category android:name="android.intent.category.LAUNCHER"/>'
+            '<category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD"/>'
+            "</intent-filter></activity>"
+            '<activity-alias android:name="com.godot.game.GodotAppLauncher"'
+            ' android:targetActivity="com.godot.game.GodotApp" android:exported="true">'
+            '<intent-filter><action android:name="android.intent.action.MAIN"/>'
+            '<category android:name="android.intent.category.DEFAULT"/>'
+            '<category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD"/>'
+            "</intent-filter></activity-alias>"
+        )
+        pico_meta = '<meta-data android:name="pvr.app.type" android:value="vr"/>'
+        hand_perm = '<uses-permission android:name="com.picovr.permission.HAND_TRACKING"/>'
+
+        def build_xml(perms, body):
+            return (
+                '<manifest xmlns:android="http://schemas.android.com/apk/res/android">'
+                + perms
+                + "<application>"
+                + pico_meta
+                + external
+                + body
+                + "</application></manifest>"
+            )
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "AndroidManifest.xml"
+            path.write_text(build_xml(hand_perm, valid_godot))
+            manifest.verify(path, vendor="Pico")
+
+            for bad_name, xml in [
+                ("missing_hand_permission", build_xml("", valid_godot)),
+                (
+                    "legacy_trampoline",
+                    build_xml(
+                        hand_perm,
+                        valid_godot
+                        + '<activity android:name="org.vrpassthroughplayer.plugin.ImmivioLauncherActivity" android:exported="true"/>',
+                    ),
+                ),
+                (
+                    "unexported_godot_app",
+                    build_xml(
+                        hand_perm,
+                        valid_godot.replace(
+                            'com.godot.game.GodotApp" android:exported="true"',
+                            'com.godot.game.GodotApp" android:exported="false"',
+                        ),
+                    ),
+                ),
+                (
+                    "missing_immersive_hmd",
+                    build_xml(
+                        hand_perm,
+                        valid_godot.replace(
+                            '<category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD"/>',
+                            "",
+                            1,
+                        ),
+                    ),
+                ),
+                (
+                    "duplicate_alias_launcher",
+                    build_xml(
+                        hand_perm,
+                        valid_godot.replace(
+                            "</intent-filter></activity-alias>",
+                            '<category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity-alias>',
+                        ),
+                    ),
+                ),
+            ]:
+                with self.subTest(case=bad_name):
+                    path.write_text(xml)
+                    with self.assertRaises(ValueError):
+                        manifest.verify(path, vendor="Pico")
+
 
 class ExportManifestGate(unittest.TestCase):
     @contextmanager

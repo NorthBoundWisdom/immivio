@@ -1,0 +1,151 @@
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.OutputKeys
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputFile
+import org.gradle.api.tasks.TaskAction
+import org.w3c.dom.Element
+
+// On PICO, promote the concrete com.godot.game.GodotApp activity to be the sole
+// MAIN/LAUNCHER/IMMERSIVE_HMD entry point so PICO OS launches the player directly
+// without a Theme.NoDisplay trampoline or <activity-alias> indirection.
+abstract class ImmivioPicoLauncherManifestTask extends DefaultTask {
+    @InputFile
+    abstract RegularFileProperty getMergedManifest()
+
+    @OutputFile
+    abstract RegularFileProperty getUpdatedManifest()
+
+    @TaskAction
+    void transform() {
+        File input = mergedManifest.get().asFile
+        File output = updatedManifest.get().asFile
+        String androidNs = 'http://schemas.android.com/apk/res/android'
+        def factory = DocumentBuilderFactory.newInstance()
+        factory.namespaceAware = true
+        def document = factory.newDocumentBuilder().parse(input)
+        def appNodes = document.getElementsByTagName('application')
+        if (appNodes.length != 1) {
+            throw new GradleException('Expected exactly one <application> element in merged manifest')
+        }
+        Element application = (Element) appNodes.item(0)
+        boolean isPico = false
+        def metaNodes = application.getElementsByTagName('meta-data')
+        for (int i = 0; i < metaNodes.length; i++) {
+            Element meta = (Element) metaNodes.item(i)
+            if (meta.parentNode == application
+                    && meta.getAttributeNS(androidNs, 'name') == 'pvr.app.type'
+                    && meta.getAttributeNS(androidNs, 'value') == 'vr') {
+                isPico = true
+                break
+            }
+        }
+        if (!isPico) {
+            output.bytes = input.bytes
+            return
+        }
+
+        Element godotApp = null
+        def childNodes = application.childNodes
+        for (int i = 0; i < childNodes.length; i++) {
+            def node = childNodes.item(i)
+            if (node instanceof Element && node.tagName == 'activity') {
+                String name = node.getAttributeNS(androidNs, 'name')
+                if (name == 'com.godot.game.GodotApp' || name == '.GodotApp') {
+                    godotApp = node
+                    break
+                }
+            }
+        }
+        if (godotApp == null) {
+            throw new GradleException('Missing com.godot.game.GodotApp activity in PICO manifest')
+        }
+        godotApp.setAttributeNS(androidNs, 'android:exported', 'true')
+
+        boolean promoted = false
+        def filters = godotApp.getElementsByTagName('intent-filter')
+        for (int i = 0; i < filters.length; i++) {
+            Element filter = (Element) filters.item(i)
+            if (filter.parentNode != godotApp) {
+                continue
+            }
+            boolean hasMain = false
+            boolean hasDefault = false
+            boolean hasImmersive = false
+            boolean hasLauncher = false
+            def actions = filter.getElementsByTagName('action')
+            for (int j = 0; j < actions.length; j++) {
+                if (((Element) actions.item(j)).getAttributeNS(androidNs, 'name') == 'android.intent.action.MAIN') {
+                    hasMain = true
+                }
+            }
+            def categories = filter.getElementsByTagName('category')
+            for (int j = 0; j < categories.length; j++) {
+                String category = ((Element) categories.item(j)).getAttributeNS(androidNs, 'name')
+                if (category == 'android.intent.category.DEFAULT') hasDefault = true
+                if (category == 'org.khronos.openxr.intent.category.IMMERSIVE_HMD') hasImmersive = true
+                if (category == 'android.intent.category.LAUNCHER') hasLauncher = true
+            }
+            if (hasMain && hasDefault && hasImmersive) {
+                if (!hasLauncher) {
+                    Element launcher = document.createElement('category')
+                    launcher.setAttributeNS(androidNs, 'android:name', 'android.intent.category.LAUNCHER')
+                    filter.appendChild(launcher)
+                }
+                promoted = true
+                break
+            }
+        }
+        if (!promoted) {
+            throw new GradleException('Expected MAIN/DEFAULT/IMMERSIVE_HMD intent-filter on GodotApp for PICO')
+        }
+
+        // Keep <activity-alias> out of the app library so PICO shows a single entry.
+        def aliases = application.getElementsByTagName('activity-alias')
+        for (int i = 0; i < aliases.length; i++) {
+            Element alias = (Element) aliases.item(i)
+            def aliasCategories = alias.getElementsByTagName('category')
+            def toRemove = []
+            for (int j = 0; j < aliasCategories.length; j++) {
+                Element category = (Element) aliasCategories.item(j)
+                if (category.getAttributeNS(androidNs, 'name') == 'android.intent.category.LAUNCHER') {
+                    toRemove.add(category)
+                }
+            }
+            toRemove.each { it.parentNode.removeChild(it) }
+        }
+
+        def transformer = TransformerFactory.newInstance().newTransformer()
+        transformer.setOutputProperty(OutputKeys.ENCODING, 'UTF-8')
+        transformer.setOutputProperty(OutputKeys.INDENT, 'yes')
+        output.withOutputStream { stream ->
+            transformer.transform(new DOMSource(document), new StreamResult(stream))
+        }
+    }
+}
+
+def mergedManifestArtifact =
+    androidComponents.class.classLoader
+        .loadClass('com.android.build.api.artifact.SingleArtifact$MERGED_MANIFEST')
+        .getField('INSTANCE')
+        .get(null)
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def taskProvider = tasks.register(
+            "immivioPicoLauncherManifest${variant.name.capitalize()}",
+            ImmivioPicoLauncherManifestTask
+        )
+        variant.artifacts.use(taskProvider)
+            .wiredWithFiles(
+                { it.mergedManifest },
+                { it.updatedManifest }
+            )
+            .toTransform(mergedManifestArtifact)
+    }
+}

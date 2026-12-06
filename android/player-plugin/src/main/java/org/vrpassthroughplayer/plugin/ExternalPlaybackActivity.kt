@@ -123,7 +123,7 @@ class ExternalPlaybackActivity : Activity() {
                             origin,
                             owned,
                         )
-                    startActivity(ImmivioLauncherActivity.playerIntent(this))
+                    startActivity(PlayerLaunchIntent.forContext(this))
                 } catch (_: Exception) {
                     if (key.isNotEmpty()) ExternalPlaybackPending.leases.release(key) else owned()
                 } finally {

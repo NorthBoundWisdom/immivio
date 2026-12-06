@@ -570,16 +570,16 @@ def variant_export_presets():
         path.write_bytes(original)
 
 
-def inspect_package(path, env, sdk):
+def inspect_package(path, env, sdk, *, vendor=None):
     directory = ROOT / "build/intermediates/apk-inspection"
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix=path.stem + "-", dir=directory
     ) as temporary:
-        return _inspect_package(path, env, sdk, Path(temporary))
+        return _inspect_package(path, env, sdk, Path(temporary), vendor=vendor)
 
 
-def _inspect_package(path, env, sdk, native):
+def _inspect_package(path, env, sdk, native, *, vendor=None):
     with zipfile.ZipFile(path) as archive:
         if archive.testzip():
             raise RuntimeError("APK archive failed CRC validation")
@@ -743,7 +743,7 @@ def _inspect_package(path, env, sdk, native):
     )
     manifest_dump = (LOGS / "base-apk-xmltree.log").read_text(encoding="utf-8")
     try:
-        manifest = verify_xmltree(manifest_dump)
+        manifest = verify_xmltree(manifest_dump, vendor=vendor)
     except (ValueError, TypeError) as error:
         stderr = (LOGS / "base-apk-xmltree-stderr.log").read_text(
             encoding="utf-8", errors="replace"
@@ -849,12 +849,15 @@ def configure_project(args, env, sdk):
     shutil.copytree(ROOT / "android/gradle", android / "gradle", dirs_exist_ok=True)
     for filename in ("libs.versions.toml", "verification-metadata.xml"):
         shutil.copy2(ROOT / "android/gradle" / filename, android / "gradle" / filename)
-    shutil.copy2(
-        ROOT / "android/gradle/dependency-cache.gradle",
-        android / "dependency-cache.gradle",
-    )
+    for gradle_script in ("dependency-cache.gradle", "pico-launcher.gradle"):
+        shutil.copy2(
+            ROOT / "android/gradle" / gradle_script,
+            android / gradle_script,
+        )
     with (android / "build.gradle").open("a") as stream:
-        stream.write("\napply from: 'dependency-cache.gradle'\n")
+        stream.write(
+            "\napply from: 'dependency-cache.gradle'\napply from: 'pico-launcher.gradle'\n"
+        )
     # The generated export uses the same dependency verification and lock files.
     export_locks = ROOT / "android/export-locks"
     if export_locks.is_dir():
@@ -966,7 +969,7 @@ def package(args, env, sdk, *, build_sha256, signing_mode=None):
         raise RuntimeError(
             f"Godot export reported errors; see {LOGS / 'base-godot-export.log'}"
         )
-    sha = inspect_package(output, env, sdk)
+    sha = inspect_package(output, env, sdk, vendor=args.vendor)
     with zipfile.ZipFile(output) as archive:
         config = archive.read("assets/project.binary")
     if b"immivio_web" not in config:
