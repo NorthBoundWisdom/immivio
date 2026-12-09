@@ -106,6 +106,7 @@ class ExternalManifest(unittest.TestCase):
             '<category android:name="android.intent.category.DEFAULT"/>'
             '<category android:name="android.intent.category.LAUNCHER"/>'
             '<category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD"/>'
+            '<category android:name="com.oculus.intent.category.VR"/>'
             "</intent-filter></activity>"
             '<activity-alias android:name="com.godot.game.GodotAppLauncher"'
             ' android:targetActivity="com.godot.game.GodotApp" android:exported="true">'
@@ -115,7 +116,9 @@ class ExternalManifest(unittest.TestCase):
             "</intent-filter></activity-alias>"
         )
         pico_meta = '<meta-data android:name="pvr.app.type" android:value="vr"/>'
-        hand_perm = '<uses-permission android:name="com.picovr.permission.HAND_TRACKING"/>'
+        hand_perm = (
+            '<uses-permission android:name="com.picovr.permission.HAND_TRACKING"/>'
+        )
 
         def build_xml(perms, body):
             return (
@@ -165,6 +168,17 @@ class ExternalManifest(unittest.TestCase):
                     ),
                 ),
                 (
+                    "missing_oculus_vr",
+                    build_xml(
+                        hand_perm,
+                        valid_godot.replace(
+                            '<category android:name="com.oculus.intent.category.VR"/>',
+                            "",
+                            1,
+                        ),
+                    ),
+                ),
+                (
                     "duplicate_alias_launcher",
                     build_xml(
                         hand_perm,
@@ -179,6 +193,61 @@ class ExternalManifest(unittest.TestCase):
                     path.write_text(xml)
                     with self.assertRaises(ValueError):
                         manifest.verify(path, vendor="Pico")
+
+    def test_quest_and_openxr_manifests_require_immersive_and_oculus_vr_categories(
+        self,
+    ):
+        external = (
+            '<activity android:name="'
+            + manifest.ACTIVITY
+            + '" android:exported="true">'
+            '<intent-filter><action android:name="android.intent.action.VIEW"/>'
+            '<category android:name="android.intent.category.DEFAULT"/>'
+            '<data android:scheme="http"/><data android:scheme="https"/>'
+            '<data android:mimeType="video/*"/></intent-filter>'
+            '<intent-filter><action android:name="android.intent.action.VIEW"/>'
+            '<category android:name="android.intent.category.DEFAULT"/>'
+            '<data android:scheme="content"/><data android:scheme="file"/>'
+            '<data android:mimeType="video/*"/><data android:mimeType="application/octet-stream"/></intent-filter>'
+            '<intent-filter><action android:name="android.intent.action.SEND"/>'
+            '<category android:name="android.intent.category.DEFAULT"/>'
+            '<data android:mimeType="video/*"/><data android:mimeType="application/octet-stream"/></intent-filter>'
+            "</activity>"
+        )
+        valid_launcher = (
+            '<activity android:name="com.godot.game.GodotApp" android:exported="false"/>'
+            '<activity-alias android:name="com.godot.game.GodotAppLauncher"'
+            ' android:targetActivity="com.godot.game.GodotApp" android:exported="true">'
+            '<intent-filter><action android:name="android.intent.action.MAIN"/>'
+            '<category android:name="android.intent.category.LAUNCHER"/>'
+            '<category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD"/>'
+            '<category android:name="com.oculus.intent.category.VR"/>'
+            "</intent-filter></activity-alias>"
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "AndroidManifest.xml"
+            for vendor in ("Quest", "OpenXR"):
+                with self.subTest(vendor=vendor, case="valid"):
+                    path.write_text(
+                        '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application>'
+                        + external
+                        + valid_launcher
+                        + "</application></manifest>"
+                    )
+                    manifest.verify(path, vendor=vendor)
+                with self.subTest(vendor=vendor, case="missing_oculus_vr"):
+                    path.write_text(
+                        '<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application>'
+                        + external
+                        + valid_launcher.replace(
+                            '<category android:name="com.oculus.intent.category.VR"/>',
+                            "",
+                            1,
+                        )
+                        + "</application></manifest>"
+                    )
+                    with self.assertRaises(ValueError):
+                        manifest.verify(path, vendor=vendor)
 
 
 class ExportManifestGate(unittest.TestCase):

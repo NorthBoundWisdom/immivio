@@ -14,6 +14,9 @@ import org.w3c.dom.Element
 // On PICO, promote the concrete com.godot.game.GodotApp activity to be the sole
 // MAIN/LAUNCHER/IMMERSIVE_HMD entry point so PICO OS launches the player directly
 // without a Theme.NoDisplay trampoline or <activity-alias> indirection.
+// Also ensure the immersive launcher intent-filter declares
+// com.oculus.intent.category.VR so sideloaded builds appear in standalone VR
+// headset app libraries instead of Unknown Sources.
 abstract class ImmivioPicoLauncherManifestTask extends DefaultTask {
     @InputFile
     abstract RegularFileProperty getMergedManifest()
@@ -21,11 +24,27 @@ abstract class ImmivioPicoLauncherManifestTask extends DefaultTask {
     @OutputFile
     abstract RegularFileProperty getUpdatedManifest()
 
+    private static void appendCategory(def document, Element filter, String androidNs, String name) {
+        Element category = document.createElement('category')
+        category.setAttributeNS(androidNs, 'android:name', name)
+        filter.appendChild(category)
+    }
+
+    private static void writeDocument(def document, File output) {
+        def transformer = TransformerFactory.newInstance().newTransformer()
+        transformer.setOutputProperty(OutputKeys.ENCODING, 'UTF-8')
+        transformer.setOutputProperty(OutputKeys.INDENT, 'yes')
+        output.withOutputStream { stream ->
+            transformer.transform(new DOMSource(document), new StreamResult(stream))
+        }
+    }
+
     @TaskAction
     void transform() {
         File input = mergedManifest.get().asFile
         File output = updatedManifest.get().asFile
         String androidNs = 'http://schemas.android.com/apk/res/android'
+        String oculusVrCategory = 'com.oculus.intent.category.VR'
         def factory = DocumentBuilderFactory.newInstance()
         factory.namespaceAware = true
         def document = factory.newDocumentBuilder().parse(input)
@@ -46,7 +65,48 @@ abstract class ImmivioPicoLauncherManifestTask extends DefaultTask {
             }
         }
         if (!isPico) {
-            output.bytes = input.bytes
+            boolean modified = false
+            def children = application.childNodes
+            for (int i = 0; i < children.length; i++) {
+                def node = children.item(i)
+                if (!(node instanceof Element)
+                        || (node.tagName != 'activity' && node.tagName != 'activity-alias')) {
+                    continue
+                }
+                def filters = node.getElementsByTagName('intent-filter')
+                for (int j = 0; j < filters.length; j++) {
+                    Element filter = (Element) filters.item(j)
+                    if (filter.parentNode != node) {
+                        continue
+                    }
+                    boolean hasMain = false
+                    boolean hasImmersive = false
+                    boolean hasLauncher = false
+                    boolean hasOculusVr = false
+                    def actions = filter.getElementsByTagName('action')
+                    for (int k = 0; k < actions.length; k++) {
+                        if (((Element) actions.item(k)).getAttributeNS(androidNs, 'name') == 'android.intent.action.MAIN') {
+                            hasMain = true
+                        }
+                    }
+                    def categories = filter.getElementsByTagName('category')
+                    for (int k = 0; k < categories.length; k++) {
+                        String category = ((Element) categories.item(k)).getAttributeNS(androidNs, 'name')
+                        if (category == 'org.khronos.openxr.intent.category.IMMERSIVE_HMD') hasImmersive = true
+                        if (category == 'android.intent.category.LAUNCHER') hasLauncher = true
+                        if (category == oculusVrCategory) hasOculusVr = true
+                    }
+                    if (hasMain && hasLauncher && hasImmersive && !hasOculusVr) {
+                        appendCategory(document, filter, androidNs, oculusVrCategory)
+                        modified = true
+                    }
+                }
+            }
+            if (!modified) {
+                output.bytes = input.bytes
+                return
+            }
+            writeDocument(document, output)
             return
         }
 
@@ -78,6 +138,7 @@ abstract class ImmivioPicoLauncherManifestTask extends DefaultTask {
             boolean hasDefault = false
             boolean hasImmersive = false
             boolean hasLauncher = false
+            boolean hasOculusVr = false
             def actions = filter.getElementsByTagName('action')
             for (int j = 0; j < actions.length; j++) {
                 if (((Element) actions.item(j)).getAttributeNS(androidNs, 'name') == 'android.intent.action.MAIN') {
@@ -90,12 +151,14 @@ abstract class ImmivioPicoLauncherManifestTask extends DefaultTask {
                 if (category == 'android.intent.category.DEFAULT') hasDefault = true
                 if (category == 'org.khronos.openxr.intent.category.IMMERSIVE_HMD') hasImmersive = true
                 if (category == 'android.intent.category.LAUNCHER') hasLauncher = true
+                if (category == oculusVrCategory) hasOculusVr = true
             }
             if (hasMain && hasDefault && hasImmersive) {
                 if (!hasLauncher) {
-                    Element launcher = document.createElement('category')
-                    launcher.setAttributeNS(androidNs, 'android:name', 'android.intent.category.LAUNCHER')
-                    filter.appendChild(launcher)
+                    appendCategory(document, filter, androidNs, 'android.intent.category.LAUNCHER')
+                }
+                if (!hasOculusVr) {
+                    appendCategory(document, filter, androidNs, oculusVrCategory)
                 }
                 promoted = true
                 break
@@ -120,12 +183,7 @@ abstract class ImmivioPicoLauncherManifestTask extends DefaultTask {
             toRemove.each { it.parentNode.removeChild(it) }
         }
 
-        def transformer = TransformerFactory.newInstance().newTransformer()
-        transformer.setOutputProperty(OutputKeys.ENCODING, 'UTF-8')
-        transformer.setOutputProperty(OutputKeys.INDENT, 'yes')
-        output.withOutputStream { stream ->
-            transformer.transform(new DOMSource(document), new StreamResult(stream))
-        }
+        writeDocument(document, output)
     }
 }
 
