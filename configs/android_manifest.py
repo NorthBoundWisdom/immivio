@@ -9,6 +9,7 @@ ACTIVITY = "org.vrpassthroughplayer.plugin.ExternalPlaybackActivity"
 LEGACY_TRAMPOLINE = "org.vrpassthroughplayer.plugin.ImmivioLauncherActivity"
 GODOT_APP = "com.godot.game.GodotApp"
 IMMERSIVE_HMD = "org.khronos.openxr.intent.category.IMMERSIVE_HMD"
+OCULUS_VR = "com.oculus.intent.category.VR"
 PICO_HAND_TRACKING_PERMISSION = "com.picovr.permission.HAND_TRACKING"
 
 
@@ -118,12 +119,30 @@ def verify_tree(root, *, vendor=None):
             if _is_launcher_filter(group)
         ]
         if not any(
-            IMMERSIVE_HMD
-            in {node.get(ANDROID + "name") for node in group.findall("category")}
+            {IMMERSIVE_HMD, OCULUS_VR}.issubset(
+                {node.get(ANDROID + "name") for node in group.findall("category")}
+            )
             for group in launcher_filters
         ):
             raise ValueError(
-                "PICO launcher intent-filter must include IMMERSIVE_HMD"
+                "PICO launcher intent-filter must include IMMERSIVE_HMD and com.oculus.intent.category.VR"
+            )
+    elif vendor in ("Quest", "OpenXR"):
+        exported_launcher_filters = [
+            group
+            for component in (*activities, *aliases)
+            if component.get(ANDROID + "exported") == "true"
+            for group in component.findall("intent-filter")
+            if _is_launcher_filter(group)
+        ]
+        if not any(
+            {IMMERSIVE_HMD, OCULUS_VR}.issubset(
+                {node.get(ANDROID + "name") for node in group.findall("category")}
+            )
+            for group in exported_launcher_filters
+        ):
+            raise ValueError(
+                f"{vendor} launcher intent-filter must include IMMERSIVE_HMD and com.oculus.intent.category.VR"
             )
 
 
