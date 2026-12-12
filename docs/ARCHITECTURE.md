@@ -27,7 +27,7 @@ Video diagnostics receive `presentation_coordinator.diagnostic_ui_snapshot` as a
 
 `xr_menu_compositor.gd` owns the Android-Surface menu presenter, its acknowledged presentation queue and curved mapping. Native layers are selected by runtime support; frame rate does not switch off native UI composition. Unsupported layers use the scene fallback. Menu pose and ray targets use the same presented layout.
 
-PICO runtime space-reset notifications preserve existing menu/media placement: these notifications also occur automatically and do not expose user intent. Explicit in-app recenter still places content in front of the current gaze. Other runtimes retain deferred system recenter after tracked scene frames. Focus recovery alone never requests placement changes.
+PICO runtime space-reset notifications preserve existing menu/media placement: these notifications also occur automatically and do not expose user intent. Explicit in-app recenter still places content in front of the current gaze. Other runtimes retain deferred system recenter after tracked scene frames. Focus recovery alone never requests placement changes. PICO exports disable Meta's `XR_FB_passthrough` override (`openxr/extensions/meta/passthrough.pico=false`) so passthrough uses PICO's native `XR_ENV_BLEND_MODE_ALPHA_BLEND` path, and `xr_display.gd` updates `applied_passthrough` before syncing the compositor video backdrop.
 
 Opening or explicitly recentering the file browser places its stable layout envelope centre on the current head gaze at the configured library distance. Upright/reclining mode controls panel orientation. The navigation/footer offset is accounted for once during placement; subsequent head movement leaves the window fixed unless the user enables Follow.
 

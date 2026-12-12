@@ -442,6 +442,17 @@ func _run() -> void:
 		viewport.transparent_bg and supported.environment.background_color.a == 0.0,
 		"Session resume preserves transparent background"
 	)
+	var backdrop_camera := Camera3D.new()
+	viewport.add_child(backdrop_camera)
+	supported.attach_video_backdrop(backdrop_camera)
+	supported.set_video_layer(true)
+	check(not supported.backdrop.visible, "Video backdrop stays hidden during passthrough")
+	supported.set_passthrough(false)
+	check(supported.backdrop.visible, "Disabling passthrough immediately restores video backdrop")
+	supported.set_passthrough(true)
+	check(not supported.backdrop.visible, "Enabling passthrough immediately hides video backdrop")
+	supported.set_video_layer(false)
+	backdrop_camera.queue_free()
 	main.background.select("dark")
 	check(
 		(

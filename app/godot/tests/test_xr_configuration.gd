@@ -115,6 +115,13 @@ func _check_export_targets() -> void:
 				),
 				"PICO keeps joint fallback instead of newly enabled Meta aim"
 			)
+			_check(
+				(
+					ProjectSettings.get_setting("xr/openxr/extensions/meta/passthrough.pico", true)
+					== false
+				),
+				"PICO uses native alpha-blend passthrough instead of Meta FB passthrough override"
+			)
 		var options := section + ".options"
 		for vendor in ["meta", "pico", "khronos", "androidxr"]:
 			_check(
