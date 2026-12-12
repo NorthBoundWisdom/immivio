@@ -6,6 +6,18 @@
 
 Newest first, with the main changes that affect everyday use. Unreleased items are not yet part of a public release. Versions 0.6.0 and earlier belong to the original project. Photo viewing, cloud drives and AI 3D conversion appear only as historical features and were removed later; see the [README](README.md) for current capabilities.
 
+## 1.0.9 — 2026-12-12
+
+**中文**
+
+- 播放进度面板新增软件内音量控制（默认 `100%`，支持 `0%–130%` 增益调节、静音切换、100% 刻度标记与点击百分比快速重置为 `100%`），并跨影片持久化保存。
+- 全面升级整套应用 UI 与配色体系（黑曜石玻璃表面、薄荷青主色与暖琥珀辅助色），重构空间玻璃着色器光照、侧边栏、媒体库与来源图标徽章、设置分页与分段控件、播放进度面板及全部播放弹窗的视觉层次。
+
+**English**
+
+- Added in-app software volume control directly on the playback progress bar (`0%–130%`, default `100%`, with a `100%` unity mark, amber boost highlight above `100%`, mute toggle, click-to-reset `100%` readout, and persistent global settings).
+- Redesigned the entire app UI and color system ("Obsidian Glass & Mint Aurora") with brand-aligned obsidian surfaces, mint-emerald and warm-amber accents, upgraded spatial-glass bevel/sheen shading, framed icon badges, recessed segmented control trays, and refreshed library, settings, transport bar, and popup styling.
+
 ## 1.0.8 — 2026-12-12
 
 **中文**
