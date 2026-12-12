@@ -57,7 +57,7 @@ Download APKs from [Releases](https://github.com/NorthBoundWisdom/immivio/releas
 
 1. Enable developer mode on your headset, connect via USB, and allow USB debugging.
 2. Sideload the matching APK (source archives are not installable apps).
-3. Launch **Immivio** from your app library (on PICO: **Library → Unknown sources**).
+3. Launch **Immivio** directly from your headset's app library (on headsets that group sideloaded apps separately, check **Unknown sources**).
 
 Supports Quest 2, PICO Neo3, and newer. Updating in place requires the same application ID (`com.northboundwisdom.immivio`) and signing key. Note that MV-HEVC and Dolby Vision have not been validated yet.
 
