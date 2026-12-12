@@ -151,6 +151,7 @@
       <div class="wrap doc">
         <nav class="toc" aria-label="本页目录">
           <p>本页目录</p>
+          <a href="#v1-0-8">v1.0.8</a>
           <a href="#v1-0-7">v1.0.7</a>
           <a href="#v1-0-6">v1.0.6</a>
           <a href="#v1-0-5">v1.0.5</a>
@@ -165,6 +166,16 @@
           ><a href="#v0-9-0">v0.9.0</a><a href="#channels">安装包与渠道</a>
         </nav>
         <article class="prose">
+          <section id="v1-0-8" class="release">
+            <div class="release-head">
+              <h2>v1.0.8</h2>
+              <time datetime="2026-12-12">2026 年 12 月 12 日</time>
+            </div>
+            <ul>
+              <li>为 PICO 与非 PICO 独立头显（如通用 OpenXR）的沉浸式启动入口补充 <code>com.oculus.intent.category.VR</code> 分类声明，使侧载版本可直接显示在独立头显应用库中，而不必归入未知来源。</li>
+              <li>PICO 构建停用 Meta <code>XR_FB_passthrough</code> 覆写，改用 PICO 原生 <code>XR_ENV_BLEND_MODE_ALPHA_BLEND</code> 透视路径，并修复影片使用原生合成层播放时切换透视未即时隐藏/恢复背景球体的问题。</li>
+            </ul>
+          </section>
           <section id="v1-0-7" class="release">
             <div class="release-head">
               <h2>v1.0.7</h2>

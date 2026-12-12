@@ -6,6 +6,18 @@
 
 Newest first, with the main changes that affect everyday use. Unreleased items are not yet part of a public release. Versions 0.6.0 and earlier belong to the original project. Photo viewing, cloud drives and AI 3D conversion appear only as historical features and were removed later; see the [README](README.md) for current capabilities.
 
+## 1.0.8 — 2026-12-12
+
+**中文**
+
+- 为 PICO 与非 PICO 独立头显（如通用 OpenXR）的沉浸式启动入口补充 `com.oculus.intent.category.VR` 分类声明，使侧载版本可直接显示在独立头显的应用库中，而不必归入未知来源。
+- PICO 构建停用 Meta `XR_FB_passthrough` 覆写，改用 PICO 原生 `XR_ENV_BLEND_MODE_ALPHA_BLEND` 透视路径以消除运行时 `PassthroughFB` 图层报错，并修复影片使用原生合成层播放时切换透视未即时隐藏/恢复背景球体的问题。
+
+**English**
+
+- Declared `com.oculus.intent.category.VR` on immersive launcher intent-filters for PICO and non-PICO VR builds (such as OpenXR) so sideloaded builds appear directly in standalone VR headset app libraries instead of Unknown Sources.
+- Disabled Meta's `XR_FB_passthrough` override on PICO builds so passthrough uses PICO's native `XR_ENV_BLEND_MODE_ALPHA_BLEND` path without `PassthroughFB` layer errors, and fixed compositor video-backdrop visibility not updating immediately when toggling passthrough during playback.
+
 ## 1.0.7 — 2026-12-07
 
 **中文**
