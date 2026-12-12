@@ -89,7 +89,9 @@ func draw(toolbar_buttons: bool = true, with_popup: bool = true) -> void:
 		)
 	if Time.get_ticks_msec() < notice_until:
 		menu._label(notice, Vector3(0, 0.265, 0.005), 14)
-	var groups := Timeline.groups(all, int(menu._state.get("duration_ms", 0)), menu.BAR_SEEK)
+	var groups := Timeline.groups(
+		all, int(menu._state.get("duration_ms", 0)), menu.BAR_SEEK, 0.05, menu.BAR_SEEK_X
+	)
 	for index in groups.size():
 		var group: Dictionary = groups[index]
 		var target := GROUP + index
@@ -129,13 +131,17 @@ func draw_popup() -> void:
 	var entries := _markers()
 	offset = clampi(offset, 0, maxi(0, entries.size() - ROWS))
 	var panel = menu._quad(Vector2(0.84, 0.45), Vector3(0, 0.505, 0.001), menu.PANEL, 10)
+	panel.material_override.set_shader_parameter("corner_radius", 0.036)
 	menu.add_child(panel)
 	menu._decorations.append(panel)
 	var heading: Label3D = menu._label(
-		menu.I18n.t("Bookmarks") + " · " + str(entries.size()), Vector3(-0.05, 0.685, 0.01), 21
+		menu.I18n.t("Bookmarks") + " · " + str(entries.size()), Vector3(-0.36, 0.685, 0.01), 21
 	)
 	heading.font = menu.ui_font_bold()
+	heading.modulate = menu.TEXT
+	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	menu._glyph(CLOSE, "close", Vector2(0.355, 0.685), 0.065, true, menu.I18n.t("Close"))
+	menu._decoration(Vector2(0.72, 0.0018), Vector2(0, 0.648), menu.DIVIDER)
 	if entries.is_empty():
 		menu._label(menu.I18n.t("No bookmarks"), Vector3(0, 0.49, 0.01), 20)
 	for row in mini(ROWS, entries.size() - offset):

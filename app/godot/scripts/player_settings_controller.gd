@@ -345,6 +345,10 @@ func _on_playback_adjustment(key: String, value: Variant) -> void:
 			host.settings.set_value("playback", "speed", host.video.playback_speed)
 			host.settings.save(host.settings_path)
 		return
+	elif key == "volume":
+		if (value is int or value is float) and is_finite(float(value)):
+			host.video.set_volume(float(value))
+		return
 	elif key == "subtitle_encoding":
 		host.video.set_subtitle_encoding(value)
 		return
@@ -398,6 +402,8 @@ func _save_playback_adjustments() -> void:
 	host.video.commit_stereo_focus()
 	host.video.commit_color_grade()
 	host.screen_layout.save()
+	host.settings.set_value("audio", "volume", host.video.volume)
+	host.settings.set_value("audio", "muted", host.video.muted)
 	host.settings.set_value("subtitles", "transparency", host.video.subtitle_transparency)
 	host.settings.set_value("subtitles", "palette", host.video.subtitle_palette)
 	host.settings.set_value("subtitles", "size", host.video.subtitle_size)

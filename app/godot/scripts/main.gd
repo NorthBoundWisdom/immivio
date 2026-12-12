@@ -160,7 +160,7 @@ func _ready() -> void:
 		var material := StandardMaterial3D.new()
 		material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		material.albedo_color = (
-			Color(0.15, 0.9, 1.0) if hand == "left_hand" else Color(1.0, 0.65, 0.15)
+			Color(0.30, 0.92, 0.76) if hand == "left_hand" else Color(1.0, 0.70, 0.24)
 		)
 		mark.material_override = material
 		mark.visible = false
@@ -273,6 +273,10 @@ func _ready() -> void:
 	var playback_preferences := preload("res://scripts/playback_preferences.gd")
 	seek_step = playback_preferences.seek_step(settings.get_value("controls", "seek_step", 10))
 	video.playback_speed = playback_preferences.speed(settings.get_value("playback", "speed", 1.0))
+	video.volume = playback_preferences.volume(
+		settings.get_value("audio", "volume", playback_preferences.VOLUME_DEFAULT)
+	)
+	video.muted = settings.get_value("audio", "muted", false) == true
 	video.subtitle_transparency = playback_preferences.transparency(
 		settings.get_value("subtitles", "transparency", 0.0)
 	)
@@ -1186,8 +1190,11 @@ func update_status() -> void:
 			]
 		)
 		status_label.text += (
-			"\nAudio track: %s · System volume"
-			% str(video.media.playback.get("details", {}).get("audio_track_id", "none"))
+			"\nAudio track: %s · Volume %s"
+			% [
+				str(video.media.playback.get("details", {}).get("audio_track_id", "none")),
+				"muted" if video.muted else "%d%%" % roundi(video.volume)
+			]
 		)
 		status_label.text += (
 			"\nSubtitles: %s | C: track"

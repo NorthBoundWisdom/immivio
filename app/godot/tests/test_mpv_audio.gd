@@ -42,11 +42,35 @@ func _initialize() -> void:
 	check(video._apply_audio_track(-1), "Automatic track selection is retained")
 	check(
 		host.calls.all(func(call): return call[2] == 100.0 and call[3] == false),
-		"Every audio request uses unity gain and leaves volume to the system"
+		"Default audio requests start at 100% unmuted"
+	)
+	check(
+		video.set_volume(130.0) and host.calls.back() == [7, -1, 130.0, false],
+		"In-app volume boost reaches 130% on the active session"
+	)
+	check(
+		video.set_muted(true) and host.calls.back() == [7, -1, 130.0, true],
+		"In-app mute preserves boosted volume"
+	)
+	check(
+		video._apply_audio_track(2) and host.calls.back() == [7, 2, 130.0, true],
+		"Track switches preserve active software volume and mute"
+	)
+	check(
+		video.set_volume(75.0) and not video.muted and host.calls.back() == [7, 2, 75.0, false],
+		"Adjusting volume above 0% while muted automatically unmutes"
+	)
+	check(
+		not video.set_volume(NAN) and is_equal_approx(video.volume, 75.0),
+		"Non-finite volume is rejected without mutating state"
+	)
+	check(
+		video.set_volume(100.0) and is_equal_approx(video.volume, 100.0),
+		"Volume resets cleanly to 100%"
 	)
 	check(
 		video.media.session_id == 7 and video.media.generation == 3,
-		"Track selection preserves the decoder generation"
+		"Track and volume changes preserve the decoder generation"
 	)
 	host.accepted = false
 	var track := video.audio_track_id

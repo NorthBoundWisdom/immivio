@@ -29,6 +29,9 @@ internal class PlaybackHost(
     @Volatile var playing = true
     var hdrToSdr = false // synchronized(host)
     var speed = 1.0 // synchronized(host), retained across processing revisions
+    var volume = MpvAudioControl.VOLUME_DEFAULT // synchronized(host), retained across revisions
+    var muted = false // synchronized(host), retained across processing revisions
+    var audioTrackId = -1 // synchronized(host), retained across processing revisions
     var subtitleMs = 0
     var audioMs = 0
     val subtitleKeys =

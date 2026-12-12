@@ -463,7 +463,7 @@ func _run() -> void:
 		(
 			menu.press_pointer(
 				"left_hand",
-				menu.to_global(Vector3(-Menu.BAR_SEEK / 4, -0.08, 1)),
+				menu.to_global(Vector3(Menu.BAR_SEEK_X - Menu.BAR_SEEK / 4, -0.08, 1)),
 				-menu.global_basis.z,
 				true
 			)
@@ -480,7 +480,7 @@ func _run() -> void:
 	check(
 		(
 			menu._elapsed.text == "00:15"
-			and is_equal_approx(menu._thumb.position.x, -Menu.BAR_SEEK / 4)
+			and is_equal_approx(menu._thumb.position.x, Menu.BAR_SEEK_X - Menu.BAR_SEEK / 4)
 			and video.control.observed_position_ms == 20000
 		),
 		"Released seek keeps the thumb at its queued target while the clock remains at the original frame"
@@ -492,7 +492,7 @@ func _run() -> void:
 	check(
 		(
 			menu._elapsed.text == "00:15"
-			and is_equal_approx(menu._thumb.position.x, -Menu.BAR_SEEK / 4)
+			and is_equal_approx(menu._thumb.position.x, Menu.BAR_SEEK_X - Menu.BAR_SEEK / 4)
 		),
 		"Stale source clock during first-frame wait cannot bounce the timeline back"
 	)
@@ -505,13 +505,16 @@ func _run() -> void:
 	video.control.observe(16000, 60000)
 	menu.refresh_values()
 	check(
-		menu._elapsed.text == "00:16" and menu._thumb.position.x > -Menu.BAR_SEEK / 4,
+		(
+			menu._elapsed.text == "00:16"
+			and menu._thumb.position.x > Menu.BAR_SEEK_X - Menu.BAR_SEEK / 4
+		),
 		"Timeline resumes advancing from the confirmed target"
 	)
 	check(
 		menu.press_pointer(
 			"right_hand",
-			menu.to_global(Vector3(Menu.BAR_SEEK / 4, -0.08, 1)),
+			menu.to_global(Vector3(Menu.BAR_SEEK_X + Menu.BAR_SEEK / 4, -0.08, 1)),
 			-menu.global_basis.z,
 			true
 		),
@@ -522,7 +525,7 @@ func _run() -> void:
 	check(
 		menu.press_pointer(
 			"right_hand",
-			menu.to_global(Vector3(Menu.BAR_SEEK / 2 + 0.02, -0.08, 1)),
+			menu.to_global(Vector3(Menu.BAR_SEEK_X + Menu.BAR_SEEK / 2 + 0.02, -0.08, 1)),
 			-menu.global_basis.z,
 			true
 		),
@@ -533,13 +536,13 @@ func _run() -> void:
 	seek_calls = host.calls.size()
 	menu.press_pointer(
 		"left_hand",
-		menu.to_global(Vector3(-Menu.BAR_SEEK / 4, -0.08, 1)),
+		menu.to_global(Vector3(Menu.BAR_SEEK_X - Menu.BAR_SEEK / 4, -0.08, 1)),
 		-menu.global_basis.z,
 		true
 	)
 	menu.update_pointer(
 		"left_hand",
-		menu.to_global(Vector3(Menu.BAR_SEEK / 4, -0.08, 1)),
+		menu.to_global(Vector3(Menu.BAR_SEEK_X + Menu.BAR_SEEK / 4, -0.08, 1)),
 		-menu.global_basis.z,
 		true
 	)
@@ -556,7 +559,7 @@ func _run() -> void:
 	)
 	seek_calls = host.calls.size()
 	menu.press_pointer(
-		"left_hand", menu.to_global(Vector3(0, -0.08, 1)), -menu.global_basis.z, true
+		"left_hand", menu.to_global(Vector3(Menu.BAR_SEEK_X, -0.08, 1)), -menu.global_basis.z, true
 	)
 	menu.cancel_pointer("left_hand")
 	check(host.calls.size() == seek_calls, "Cancelled drag submits no seek")
@@ -1346,7 +1349,7 @@ func _check_control_sticks(main: Node3D, video: Node3D, menu: Node3D, host: RefC
 	library.free()
 	# Actual ray timeline capture remains exclusive, including the other hand's stick.
 	main.test_process_sticks(Vector2.ZERO, Vector2.ZERO, 0.1)
-	var origin: Vector3 = menu.to_global(Vector3(0, -0.08, 0.1))
+	var origin: Vector3 = menu.to_global(Vector3(Menu.BAR_SEEK_X, -0.08, 0.1))
 	var direction: Vector3 = -menu.global_basis.z
 	main.input_source.test_rays.left_hand = [origin, direction]
 	main.stick_controls.right_zooming = true
@@ -1375,7 +1378,7 @@ func _check_control_sticks(main: Node3D, video: Node3D, menu: Node3D, host: RefC
 		video.control.target_ms == 60000 and host.calls.size() == calls,
 		"Capture release submits its own target; held stick remains blocked until center"
 	)
-	for property in ["_adjust_hand"]:
+	for property in ["_adjust_hand", "_volume_hand"]:
 		menu.set(property, "left_hand")
 		check(
 			menu.has_pointer_capture() and not menu.allows_playback_sticks(),

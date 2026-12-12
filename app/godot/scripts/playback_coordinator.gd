@@ -370,6 +370,11 @@ func _on_menu_action(operation: String) -> void:
 			host.video.play_calibration_clip()
 		"audio":
 			host.video.cycle_audio_track()
+		"toggle_mute":
+			if host.video.set_muted(not host.video.muted):
+				host.settings.set_value("audio", "muted", host.video.muted)
+				host.settings.set_value("audio", "volume", host.video.volume)
+				host.settings.save(host.settings_path)
 		"capabilities":
 			host.request_capabilities()
 

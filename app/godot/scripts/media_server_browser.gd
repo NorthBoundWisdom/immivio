@@ -1567,9 +1567,12 @@ func tile(target: int, row: Dictionary, center: Vector2) -> void:
 	var picture: MeshInstance3D = menu._quad(
 		Vector2(menu.TILE_SIZE.x - .022, menu.TILE_SIZE.y - .078),
 		Vector3(0, 0.026, 0.003),
-		menu.TILE,
+		menu.WELL,
 		12
 	)
+	picture.material_override.set_shader_parameter("corner_radius", 0.014)
+	picture.material_override.set_shader_parameter("border_width", 0.0014)
+	picture.material_override.set_shader_parameter("border_color", menu.OUTLINE)
 	node.add_child(picture)
 	var texture := cover(row)
 	if texture:
@@ -1868,8 +1871,11 @@ func _draw_home() -> void:
 		)
 		var node: MeshInstance3D = menu._buttons.back().node
 		var frame: MeshInstance3D = menu._quad(
-			Vector2(0.18, 0.14), Vector3(-0.50, 0, 0.004), menu.TILE, 12
+			Vector2(0.18, 0.14), Vector3(-0.50, 0, 0.004), menu.WELL, 12
 		)
+		frame.material_override.set_shader_parameter("corner_radius", 0.014)
+		frame.material_override.set_shader_parameter("border_width", 0.0014)
+		frame.material_override.set_shader_parameter("border_color", menu.OUTLINE)
 		node.add_child(frame)
 		var texture := cover(row)
 		if texture:
@@ -1896,14 +1902,19 @@ func _draw_home() -> void:
 		caption.modulate = menu.MUTED
 		menu._icon("play", Vector3(0.51, 0.0, 0.006), 0.047, menu.ACCENT, node)
 		if duration > 0:
-			node.add_child(
-				menu._quad(
-					Vector2(0.68 * clampf(float(position) / duration, 0, 1), 0.008),
-					Vector3(-0.37 + 0.34 * clampf(float(position) / duration, 0, 1), -0.05, 0.006),
-					menu.ACCENT,
-					14
-				)
+			var resume_track: MeshInstance3D = menu._quad(
+				Vector2(0.68, 0.008), Vector3(-0.03, -0.05, 0.005), menu.TRACK, 13
 			)
+			resume_track.material_override.set_shader_parameter("corner_radius", 0.004)
+			node.add_child(resume_track)
+			var resume_fill: MeshInstance3D = menu._quad(
+				Vector2(0.68 * clampf(float(position) / duration, 0, 1), 0.008),
+				Vector3(-0.37 + 0.34 * clampf(float(position) / duration, 0, 1), -0.05, 0.006),
+				menu.ACCENT,
+				14
+			)
+			resume_fill.material_override.set_shader_parameter("corner_radius", 0.004)
+			node.add_child(resume_fill)
 		row_offset = 1
 		latest_y = -0.085
 	var latest_heading: Label3D = menu._label(

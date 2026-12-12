@@ -296,6 +296,17 @@ internal class MpvVideoBridge(
                                 synchronized(host) {
                                     check(MpvSourceNative.setSpeed(host.handle, host.speed))
                                     check(MpvSourceNative.setHdrToSdr(host.handle, host.hdrToSdr))
+                                    if (host.audio) {
+                                        check(
+                                            MpvSourceNative.setAudio(
+                                                host.handle,
+                                                host.audioTrackId,
+                                                host.volume,
+                                                host.muted,
+                                            )
+                                        )
+                                        host.audioEnabled = host.audioTrackId != 0
+                                    }
                                     host.subtitleCommand =
                                         MpvSourceNative.setSync(
                                             host.handle,
@@ -409,17 +420,40 @@ internal class MpvVideoBridge(
     }
 
     fun setAudio(id: Int, trackId: Int, volume: Double, muted: Boolean): Boolean {
+        if (!MpvAudioControl.valid(trackId, volume)) return false
         val session = sessions[id] ?: return false
-        if (!active(session) || session.host.handle <= 0) return false
-        if (trackId != 0 && !session.host.audioEnabled)
-            MpvSourceNative.setPlaying(
-                session.host.handle,
-                false,
-            )
-        val accepted = MpvSourceNative.setAudio(session.host.handle, trackId, volume, muted)
-        if (accepted) session.host.audioEnabled = trackId != 0
-        refreshPlayback(explicit = accepted && trackId != 0)
-        return accepted
+        val outcome =
+            synchronized(session.host) {
+                if (!active(session) || session.host.closing || !session.host.audio) return false
+                val state =
+                    MpvAudioControl.State(
+                        trackId = session.host.audioTrackId,
+                        volume = session.host.volume,
+                        muted = session.host.muted,
+                        enabled = session.host.audioEnabled,
+                    )
+                val result =
+                    MpvAudioControl.apply(
+                        state = state,
+                        hasHandle = session.host.handle > 0,
+                        trackId = trackId,
+                        volume = volume,
+                        muted = muted,
+                        pauseBeforeReenable = {
+                            MpvSourceNative.setPlaying(session.host.handle, false)
+                        },
+                        dispatch = { track, gain, mute ->
+                            MpvSourceNative.setAudio(session.host.handle, track, gain, mute)
+                        },
+                    )
+                session.host.audioTrackId = state.trackId
+                session.host.volume = state.volume
+                session.host.muted = state.muted
+                session.host.audioEnabled = state.enabled
+                result
+            }
+        if (outcome.refreshPlayback) refreshPlayback(explicit = outcome.explicitRefresh)
+        return outcome.accepted
     }
 
     fun setSync(id: Int, subtitleMs: Int, audioMs: Int): Boolean {

@@ -31,14 +31,17 @@ func _panel(title: String, height: float) -> float:
 	var panel: MeshInstance3D = menu._quad(
 		Vector2(1.12, height), Vector3(0, 0.285 + height / 2, 0.001), Color(menu.PANEL, 0.96), 10
 	)
+	panel.material_override.set_shader_parameter("corner_radius", 0.036)
 	menu.add_child(panel)
 	menu._decorations.append(panel)
 	var heading: Label3D = menu._label(menu.I18n.t(title), Vector3(-0.49, top - 0.045, 0.004), 20)
 	heading.font = menu.ui_font_bold()
+	heading.modulate = menu.TEXT
 	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	menu._glyph(
 		menu.QUICK_CLOSE, "close", Vector2(0.49, top - 0.045), 0.06, true, menu.I18n.t("Close")
 	)
+	menu._decoration(Vector2(0.98, 0.0018), Vector2(0, top - 0.084), menu.DIVIDER)
 	menu.choices.bounds = Vector2(0.30, top - 0.09)
 	return top - 0.13
 
@@ -692,12 +695,14 @@ func draw_subtitles() -> void:
 	var panel: MeshInstance3D = menu._quad(
 		Vector2(1.10, height), Vector3(0, 0.285 + height / 2, 0.001), Color(menu.PANEL, 0.96), 10
 	)
-	panel.material_override.set_shader_parameter("corner_radius", 0.025)
+	panel.material_override.set_shader_parameter("corner_radius", 0.036)
 	menu.add_child(panel)
 	menu._decorations.append(panel)
-	var heading: Label3D = menu._label(I18n.t("Subtitles"), Vector3(-0.48, top - 0.05, 0.004), 20)
+	var heading: Label3D = menu._label(I18n.t("Subtitles"), Vector3(-0.48, top - 0.045, 0.004), 20)
 	heading.font = menu.ui_font_bold()
+	heading.modulate = menu.TEXT
 	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	menu._decoration(Vector2(0.96, 0.0018), Vector2(0, top - 0.082), menu.DIVIDER)
 	var y := top - 0.125
 	menu.choices.field(
 		null,
@@ -777,11 +782,13 @@ func draw_subtitles() -> void:
 	)
 	var hint: Label3D = menu._label(
 		I18n.t("Matching subtitles load automatically; choose other files manually."),
-		Vector3(0, 0.31, 0.004),
+		Vector3(0, 0.317, 0.004),
 		13
 	)
 	hint.modulate = menu.MUTED
-	var example: Label3D = menu._label(I18n.t("movie.mp4 → movie.srt"), Vector3(0, 0.28, 0.004), 12)
+	var example: Label3D = menu._label(
+		I18n.t("movie.mp4 → movie.srt"), Vector3(0, 0.298, 0.004), 12
+	)
 	example.modulate = menu.MUTED
 	menu.choices.bounds = Vector2(0.285, top - 0.08)
 	menu.choices.finish()
@@ -815,6 +822,9 @@ func subtitle_row(target: int, id: int, text: String, y: float) -> void:
 		)
 	):
 		button.base_color = menu.SELECTED
+		button.foreground = menu.ACCENT_HOVER
+		label.modulate = menu.ACCENT_HOVER
+		label.font = menu.ui_font_bold()
 		menu._icon("check", Vector3(0.414, 0, 0.004), 0.029, menu.ACCENT, button.node)
 
 
@@ -848,9 +858,9 @@ func draw_modes() -> void:
 		centre_y += .05
 		top += .1
 	var panel: MeshInstance3D = menu._quad(
-		Vector2(1.06, height), Vector3(0, centre_y, 0.001), Color(menu.PANEL, 0.94), 10
+		Vector2(1.06, height), Vector3(0, centre_y, 0.001), Color(menu.PANEL, 0.96), 10
 	)
-	panel.material_override.set_shader_parameter("corner_radius", 0.04)
+	panel.material_override.set_shader_parameter("corner_radius", 0.036)
 	menu.add_child(panel)
 	menu._decorations.append(panel)
 	var projection := int(menu._state.get("geometry", 0))
@@ -956,13 +966,17 @@ func mode_tile(
 	)
 	menu._button(target, text, centre, Vector2(0.18, height), enabled, icon)
 	if current:
-		menu._buttons.back().base_color = menu.SELECTED
+		var button: Dictionary = menu._buttons.back()
+		button.base_color = menu.SELECTED
+		button.foreground = menu.ACCENT_HOVER
+		var tile_label: Label3D = button.node.get_child(0)
+		tile_label.modulate = menu.ACCENT_HOVER
+		tile_label.font = menu.ui_font_bold()
+		button.node.get_child(1).material_override.albedo_color = menu.ACCENT
 		if enabled:
 			menu._lit_modes[target] = true
 		else:
-			menu._buttons.back()["fixed_current"] = true
-			menu._buttons.back().node.get_child(0).modulate = menu._buttons.back().foreground
-			menu._buttons.back().node.get_child(1).material_override.albedo_color = menu.ACCENT
+			button["fixed_current"] = true
 
 
 func draw_adjustments() -> void:

@@ -168,7 +168,12 @@ internal object MpvAudioDiagnostics {
             check(!MpvSourceNative.setAudio(source, 9999, 25.0, true))
             check(!MpvSourceNative.setAudio(source, -2, 25.0, true))
             check(!MpvSourceNative.setAudio(source, 1, Double.NaN, true))
-            check(!MpvSourceNative.setAudio(source, 1, 101.0, true))
+            check(!MpvSourceNative.setAudio(source, 1, -1.0, true))
+            check(!MpvSourceNative.setAudio(source, 1, 131.0, true))
+            check(MpvSourceNative.setAudio(source, 1, 130.0, true))
+            waitFor { it.getJSONObject("details").optString("volume").toDoubleOrNull() == 130.0 }
+            check(MpvSourceNative.setAudio(source, -1, 25.0, true))
+            waitFor { it.getJSONObject("details").optString("volume").toDoubleOrNull() == 25.0 }
             report.put("invalid_controls_rejected", true)
             phase = "play_audio_clock"
             MpvSourceNative.setPlaying(source, true)

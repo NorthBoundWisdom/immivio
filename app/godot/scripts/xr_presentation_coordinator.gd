@@ -774,6 +774,8 @@ func _menu_state() -> Dictionary:
 		"audio_available": details.get("audio_tracks", []).size() > 0,
 		"audio_options": audio_options,
 		"audio_track_id": host.video.audio_track_id,
+		"volume": host.video.volume,
+		"muted": host.video.muted,
 		"subtitle_delay_ms": host.video.subtitle_delay_ms,
 		"audio_delay_ms": host.video.audio_delay_ms,
 		"external_subtitle": not host.video.external_subtitle_uri.is_empty(),

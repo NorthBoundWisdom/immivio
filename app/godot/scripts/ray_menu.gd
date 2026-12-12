@@ -32,31 +32,35 @@ const SURFACE := preload("res://shaders/menu_surface.gdshader")
 const Icons := preload("res://scripts/menu_icons.gd")
 const I18n := preload("res://scripts/i18n.gd")
 const DeviceStatus := preload("res://scripts/device_status.gd")
-# Design tokens ("Aurora"). Surfaces climb a clear navy elevation ladder
-# (panel < card < tile < hover) so controls stay distinct over bright skies and
-# passthrough. One sky-blue accent, taken from the app icon, marks selection,
-# focus and progress: selected controls take an accent-tinted fill and accent
-# text; hover adds the full accent ring.
-const PANEL := Color(0.055, 0.075, 0.122, 0.96)
-const CARD := Color(0.094, 0.125, 0.188, 1.0)
-const TILE := Color(0.129, 0.165, 0.239, 1.0)
-const HOVER := Color(0.184, 0.231, 0.329, 1.0)
-const SELECTED := Color(0.118, 0.271, 0.400, 1.0)
-const SELECTED_HOVER := Color(0.157, 0.337, 0.490, 1.0)
-const POPUP := Color(0.094, 0.125, 0.192, 1.0)
-const WELL := Color(0.067, 0.09, 0.141, 1.0)
-const DISABLED := Color(0.098, 0.122, 0.176, 1.0)
-const OUTLINE := Color(1.0, 1.0, 1.0, 0.06)
-const PANEL_EDGE := Color(1.0, 1.0, 1.0, 0.11)
-const ACCENT := Color(0.45, 0.80, 0.97)
-const ACCENT_HOVER := Color(0.66, 0.89, 1.0)
-const ACCENT_DIM := Color(0.24, 0.40, 0.52)
-const SELECTED_RING := Color(0.45, 0.80, 0.97, 0.38)
-const ON_ACCENT := Color(0.02, 0.08, 0.14)
-const TEXT := Color(0.94, 0.96, 0.99)
-const MUTED := Color(0.60, 0.66, 0.76)
-const DIVIDER := Color(1.0, 1.0, 1.0, 0.08)
-const TRACK := Color(1.0, 1.0, 1.0, 0.16)
+# Design tokens ("Obsidian Glass & Mint Aurora"). Surfaces climb a neutral-cool
+# obsidian elevation ladder (well < panel < card < popup < tile < hover) so
+# controls stay sculpted and legible over cinema scenes and passthrough.
+# Mint-emerald primary and warm amber secondary accents mirror the brand mark.
+const PANEL := Color(0.043, 0.055, 0.075, 0.96)
+const WELL := Color(0.026, 0.034, 0.049, 0.98)
+const CARD := Color(0.074, 0.094, 0.126, 0.98)
+const POPUP := Color(0.082, 0.104, 0.140, 0.98)
+const TILE := Color(0.112, 0.138, 0.180, 1.0)
+const HOVER := Color(0.165, 0.204, 0.264, 1.0)
+const SELECTED := Color(0.082, 0.265, 0.225, 1.0)
+const SELECTED_HOVER := Color(0.115, 0.345, 0.290, 1.0)
+const DISABLED := Color(0.068, 0.082, 0.105, 0.85)
+const OUTLINE := Color(0.88, 0.94, 1.0, 0.085)
+const PANEL_EDGE := Color(0.88, 0.95, 1.0, 0.16)
+const ACCENT := Color(0.369, 0.878, 0.690, 1.0)
+const ACCENT_HOVER := Color(0.549, 0.941, 0.788, 1.0)
+const ACCENT_DIM := Color(0.18, 0.44, 0.36, 1.0)
+const SELECTED_RING := Color(0.369, 0.878, 0.690, 0.52)
+const ON_ACCENT := Color(0.015, 0.125, 0.088, 1.0)
+const AMBER := Color(0.99, 0.76, 0.44, 1.0)
+const TEXT := Color(0.945, 0.962, 0.978, 1.0)
+const MUTED := Color(0.59, 0.65, 0.72, 1.0)
+const DIVIDER := Color(0.88, 0.94, 1.0, 0.09)
+const TRACK := Color(0.88, 0.94, 1.0, 0.14)
+const PANEL_GLOW := Color(0.369, 0.878, 0.690, 0.085)
+const SELECTED_GLOW := Color(0.369, 0.878, 0.690, 0.14)
+const ACCENT_GLOW := Color(0.68, 1.0, 0.88, 0.22)
+const NO_GLOW := Color(0.0, 0.0, 0.0, 0.0)
 const PANEL_RADIUS := 0.045
 const CONTROL_RADIUS := 0.02
 # File names and the menu are often Chinese/Japanese: fall back to the system CJK font.
@@ -724,17 +728,19 @@ func _quad(size: Vector2, location: Vector3, color: Color, priority: int) -> Mes
 	surface.set_shader_parameter("surface_color", color)
 	surface.set_shader_parameter("surface_size", size)
 	var panel := priority in [10, 30]
-	# Panels get a hairline edge and a faint top light so they separate from bright
-	# skyboxes and passthrough; controls only lift slightly towards their top.
+	# Spatial glass panels carry a crisp hairline rim, directional top bevel and a
+	# subtle mint aurora crown; interactive controls get a gentle sculptural sheen.
 	surface.set_shader_parameter(
-		"border_width", 0.0018 if panel else (0.0015 if priority == 11 else 0.0)
+		"border_width", 0.0020 if panel else (0.0016 if priority == 11 else 0.0)
 	)
 	surface.set_shader_parameter("border_color", PANEL_EDGE if panel else OUTLINE)
 	surface.set_shader_parameter(
-		"corner_radius", PANEL_RADIUS if priority == 10 else CONTROL_RADIUS
+		"corner_radius",
+		PANEL_RADIUS if priority == 10 else (0.026 if priority == 30 else CONTROL_RADIUS)
 	)
-	surface.set_shader_parameter("sheen", 0.03 if panel else (0.022 if priority == 11 else 0.0))
-	surface.set_shader_parameter("rim_light", 0.08 if panel else 0.0)
+	surface.set_shader_parameter("sheen", 0.055 if panel else (0.036 if priority == 11 else 0.0))
+	surface.set_shader_parameter("rim_light", 0.16 if panel else (0.07 if priority == 11 else 0.0))
+	surface.set_shader_parameter("glow_color", PANEL_GLOW if panel else NO_GLOW)
 	node.material_override = surface
 	return node
 
@@ -773,7 +779,7 @@ func _label(text: String, location: Vector3, size: int, parent: Node = self) -> 
 func _pointer(hand: String) -> Dictionary:
 	if _pointers.has(hand):
 		return _pointers[hand]
-	var color := Color(0.15, 0.9, 1.0) if hand == "left_hand" else Color(1.0, 0.65, 0.15)
+	var color := Color(0.30, 0.92, 0.76) if hand == "left_hand" else Color(1.0, 0.70, 0.24)
 	var line := PointerRay.create(Color(color, PointerRay.IDLE_OPACITY), 14)
 	line.set_meta("xr_ui_pointer", true)
 	line.set_meta("xr_ui_scene_ray", true)
@@ -821,10 +827,25 @@ func _update_highlights() -> void:
 			outline = ACCENT if button.base_color != ACCENT else ACCENT_HOVER
 		elif button.base_color == SELECTED:
 			outline = Color(SELECTED_RING, 0.0) if button.get("no_ring", false) else SELECTED_RING
+		var glow := NO_GLOW
+		if button.enabled:
+			if color == ACCENT or color == ACCENT_HOVER:
+				glow = ACCENT_GLOW
+			elif color == SELECTED or color == SELECTED_HOVER:
+				glow = SELECTED_GLOW
+		var rim_light := (
+			0.14
+			if color == ACCENT or color == ACCENT_HOVER
+			else (0.10 if color == SELECTED or color == SELECTED_HOVER or hovered else 0.07)
+		)
 		if button.node.material_override.get_shader_parameter("border_color") != outline:
 			button.node.material_override.set_shader_parameter("border_color", outline)
 		if button.node.material_override.get_shader_parameter("surface_color") != color:
 			button.node.material_override.set_shader_parameter("surface_color", color)
+		if button.node.material_override.get_shader_parameter("glow_color") != glow:
+			button.node.material_override.set_shader_parameter("glow_color", glow)
+		if button.node.material_override.get_shader_parameter("rim_light") != rim_light:
+			button.node.material_override.set_shader_parameter("rim_light", rim_light)
 	_update_tooltip()
 
 
@@ -844,9 +865,12 @@ func _update_tooltip() -> void:
 			_tooltip.visible = false
 		return
 	if not _tooltip:
-		_tooltip = _quad(Vector2(0.2, 0.05), Vector3.ZERO, Color(0.016, 0.027, 0.05, 0.94), 16)
-		_tooltip.material_override.set_shader_parameter("border_width", 0.0012)
+		_tooltip = _quad(Vector2(0.2, 0.05), Vector3.ZERO, Color(0.025, 0.033, 0.048, 0.96), 16)
+		_tooltip.material_override.set_shader_parameter("border_width", 0.0016)
 		_tooltip.material_override.set_shader_parameter("border_color", PANEL_EDGE)
+		_tooltip.material_override.set_shader_parameter("corner_radius", 0.018)
+		_tooltip.material_override.set_shader_parameter("sheen", 0.03)
+		_tooltip.material_override.set_shader_parameter("rim_light", 0.10)
 		_tooltip.set_meta("xr_ui_transient_bounds", true)
 		add_child(_tooltip)
 		var text := _label("", Vector3(0, 0, 0.002), 17, _tooltip)

@@ -65,6 +65,8 @@ const TrackPreference := preload("res://scripts/track_preference.gd")
 var _track_choices := {}
 var _tracks_pending := {}
 var audio_track_id := -1
+var volume := 100.0
+var muted := false
 var subtitle_delay_ms := 0
 var audio_delay_ms := 0
 var external_subtitle_uri := ""
@@ -730,7 +732,9 @@ func open_local(
 	set_hdr_to_sdr(hdr_to_sdr)
 	subtitle_follow.reset()
 	server_playback.begin(uri, history_enabled)
-	playback_speed = preload("res://scripts/playback_preferences.gd").speed(playback_speed)
+	var playback_preferences := preload("res://scripts/playback_preferences.gd")
+	playback_speed = playback_preferences.speed(playback_speed)
+	volume = playback_preferences.volume(volume)
 	screen_rotation = 0.0
 	if PlatformMethods.supports(platform, "set_mpv_speed"):
 		platform.set_mpv_speed(id, playback_speed)
@@ -750,7 +754,10 @@ func open_local(
 		for key in preload("res://scripts/immersive_adjustments.gd").KEYS:
 			set(key, float(saved_sync.get(key, 0.0)))
 		_center_on_view()
-	_audio_pending = id > 0
+	if id > 0 and PlatformMethods.supports(platform, "set_mpv_audio"):
+		_audio_pending = not platform.set_mpv_audio(id, audio_track_id, volume, muted)
+	else:
+		_audio_pending = id > 0
 	_sync_pending = id > 0
 	if id <= 0:
 		picker_error = "Player resources are still closing"
@@ -1709,11 +1716,47 @@ func forget_external_subtitle() -> void:
 	changed.emit()
 
 
-## Keep MPV at unity gain and unmuted; Android's media stream owns volume.
+## Apply software volume (0..130%) and auto-unmute when raising above 0%.
+func set_volume(value: float) -> bool:
+	if not is_finite(value):
+		return false
+	var prefs := preload("res://scripts/playback_preferences.gd")
+	var target := clampf(value, prefs.VOLUME_MIN, prefs.VOLUME_MAX)
+	var next_muted := false if (muted and target > 0.0) else muted
+	if (
+		platform
+		and media.accepts(media.session_id)
+		and PlatformMethods.supports(platform, "set_mpv_audio")
+	):
+		if not platform.set_mpv_audio(media.session_id, audio_track_id, target, next_muted):
+			return false
+		_audio_pending = false
+	volume = target
+	muted = next_muted
+	changed.emit()
+	return true
+
+
+## Toggle in-app mute while preserving the underlying volume level.
+func set_muted(enabled: bool) -> bool:
+	if (
+		platform
+		and media.accepts(media.session_id)
+		and PlatformMethods.supports(platform, "set_mpv_audio")
+	):
+		if not platform.set_mpv_audio(media.session_id, audio_track_id, volume, enabled):
+			return false
+		_audio_pending = false
+	muted = enabled
+	changed.emit()
+	return true
+
+
+## Apply the selected audio track alongside the active software volume and mute state.
 func _apply_audio_track(track_id: int) -> bool:
 	if track_id < -1 or not platform or not media.accepts(media.session_id):
 		return false
-	if not platform.set_mpv_audio(media.session_id, track_id, 100.0, false):
+	if not platform.set_mpv_audio(media.session_id, track_id, volume, muted):
 		return false
 	audio_track_id = track_id
 	_audio_pending = false
@@ -3143,6 +3186,8 @@ func layout_snapshot() -> Dictionary:
 		"packed_alpha_blocker": packed_alpha_feedback(),
 		"screen_rotation": screen_rotation,
 		"playback_speed": playback_speed,
+		"volume": volume,
+		"muted": muted,
 		"alpha_ready": alpha_ready(),
 		"backend": "Android_libmpv",
 		"loop_enabled": loop_enabled,

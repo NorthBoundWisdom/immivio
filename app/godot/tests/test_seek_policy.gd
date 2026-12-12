@@ -86,8 +86,12 @@ func drag_timeline(menu: Node3D, video: Node3D, bridge: Host, exact: bool) -> vo
 	menu.refresh_values()
 	var before := bridge.revisions.size()
 	var direction: Vector3 = -menu.global_basis.z
-	var start: Vector3 = menu.to_global(Vector3(-menu.BAR_SEEK / 4, menu.BAR_SEEK_Y, 1))
-	var end: Vector3 = menu.to_global(Vector3(menu.BAR_SEEK / 4, menu.BAR_SEEK_Y, 1))
+	var start: Vector3 = menu.to_global(
+		Vector3(menu.BAR_SEEK_X - menu.BAR_SEEK / 4, menu.BAR_SEEK_Y, 1)
+	)
+	var end: Vector3 = menu.to_global(
+		Vector3(menu.BAR_SEEK_X + menu.BAR_SEEK / 4, menu.BAR_SEEK_Y, 1)
+	)
 	check(menu.press_pointer("left_hand", start, direction, true), "Timeline trigger begins a drag")
 	menu.update_pointer("left_hand", end, direction, true)
 	check(

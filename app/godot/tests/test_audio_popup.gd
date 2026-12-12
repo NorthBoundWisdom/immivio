@@ -94,19 +94,37 @@ func _run() -> void:
 	menu.set_process(false)
 	check(
 		not menu.controls_snapshot().any(func(item): return item.target in [109, 111, 160]),
-		"Audio-track and volume UI have no remaining buttons"
+		"Retired audio-track and popup volume buttons remain absent"
+	)
+	check(
+		(
+			menu.controls_snapshot().any(func(item): return item.target == Menu.VOLUME_MUTE)
+			and menu.controls_snapshot().any(func(item): return item.target == Menu.VOLUME_SLIDER)
+			and menu.controls_snapshot().any(func(item): return item.target == Menu.VOLUME_RESET)
+		),
+		"Inline volume controls live directly on the playback progress row"
 	)
 	check(
 		not menu.choices.targets.values().any(
 			func(item): return item.get("key") in ["audio_track", "volume", "muted"]
 		),
-		"Retired audio controls cannot create interactive fields"
+		"Retired audio popup controls cannot create interactive fields"
 	)
 	video._apply_audio_track(2)
 	check(
 		host.calls.back() == [7, 2, 100.0, false],
-		"Retained audio-track restoration uses unity gain and no application mute"
+		"Default audio-track restoration starts at 100% unmuted"
 	)
+	check(
+		(
+			video.set_volume(120.0)
+			and video._apply_audio_track(1)
+			and host.calls.back() == [7, 1, 120.0, false]
+		),
+		"Audio-track switches retain the current in-app volume"
+	)
+	video.set_volume(100.0)
+	video._apply_audio_track(2)
 	host.accepted = false
 	check(
 		not video.select_audio_track(1) and video.audio_track_id == 2,
