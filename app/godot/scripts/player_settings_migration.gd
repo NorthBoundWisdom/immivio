@@ -19,6 +19,11 @@ static func apply(settings: ConfigFile, existing_file: bool = false) -> bool:
 	for entry in [
 		["playback", "speed", policy.speed(settings.get_value("playback", "speed", 1.0))],
 		[
+			"audio",
+			"volume",
+			policy.volume(settings.get_value("audio", "volume", policy.VOLUME_DEFAULT))
+		],
+		[
 			"controls",
 			"seek_step",
 			policy.seek_step(settings.get_value("controls", "seek_step", 10))
@@ -35,7 +40,7 @@ static func apply(settings: ConfigFile, existing_file: bool = false) -> bool:
 		):
 			settings.set_value(entry[0], entry[1], entry[2])
 			changed = true
-	for entry in [["subtitles", "follow_view"], ["video", "hdr_to_sdr"]]:
+	for entry in [["subtitles", "follow_view"], ["video", "hdr_to_sdr"], ["audio", "muted"]]:
 		if (
 			settings.has_section_key(entry[0], entry[1])
 			and not settings.get_value(entry[0], entry[1]) is bool

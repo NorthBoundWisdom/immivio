@@ -15,8 +15,9 @@ func _init(owner: Node3D) -> void:
 ## Playing is the default; ordering and removal stay behind Edit so rows read as a plain list.
 func draw() -> void:
 	var panel: MeshInstance3D = menu._quad(
-		Vector2(1.12, 0.445), Vector3(0, 0.4975, 0.001), Color(menu.PANEL, 0.94), 10
+		Vector2(1.12, 0.445), Vector3(0, 0.4975, 0.001), Color(menu.PANEL, 0.96), 10
 	)
+	panel.material_override.set_shader_parameter("corner_radius", 0.036)
 	menu.add_child(panel)
 	menu._decorations.append(panel)
 	actions.clear()
@@ -30,7 +31,9 @@ func draw() -> void:
 		20
 	)
 	heading.font = menu.ui_font_bold()
+	heading.modulate = menu.TEXT
 	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	menu._decoration(Vector2(0.98, 0.0018), Vector2(0, 0.640), menu.DIVIDER)
 	var shuffle: bool = menu._state.get("queue_shuffle", false)
 	var repeat: bool = menu._state.get("queue_loop", false)
 	icon("toggle_shuffle", "shuffle", "Shuffle", 0.14, true, shuffle)

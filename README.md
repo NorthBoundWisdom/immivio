@@ -40,7 +40,7 @@ Immivio is a free, open-source VR video player for PICO and Meta Quest. Play fla
 - **Formats & projections** — Flat, VR180, VR360, and fisheye with mono, SBS, and top-bottom stereo (full or half). Automatic stereo-packing detection and optional HDR-to-SDR. Plays existing stereo content only (no 2D-to-3D conversion).
 - **Local & LAN library** — Local files, USB drives, STRM shortcuts, Android Open/Share, SMB, DLNA, Plex, Emby, Jellyfin, FN Media (fnOS), Stash, and XBVR.
 - **Subtitles** — SRT, ASS, SSA, and VTT with automatic encoding detection and bilingual primary/secondary tracks; embedded PGS bitmap subtitles on flat screens; adjustable depth, transparency, and view-follow in immersive modes.
-- **Viewing & controls** — Starry sky, panoramas, dark room, or passthrough; reclining mode, head-follow, curved screen presets, two-hand pinch resize, refresh-rate matching, color grading, stereo focus/alignment, and native compositor layers.
+- **Viewing & controls** — Starry sky, panoramas, dark room, or passthrough; reclining mode, head-follow, curved screen presets, two-hand pinch resize, refresh-rate matching, color grading, stereo focus/alignment, in-app software volume (`0–130%` with mute and quick `100%` reset on the playback bar), and native compositor layers.
 - **Privacy & languages** — No account needed; optional playback history and per-video memory; on-device crash logs; manual update checks only. Available in English, 简体中文, 繁體中文, and 日本語.
 
 For detailed usage, controls, and troubleshooting, see the [User guide](https://northboundwisdom.github.io/immivio/guide/) ([使用指南](https://northboundwisdom.github.io/immivio/zh/guide/)).

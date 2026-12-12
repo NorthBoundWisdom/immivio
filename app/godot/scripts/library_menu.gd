@@ -231,7 +231,7 @@ const GRID_PITCH := TILE_SIZE + Vector2(.03, .02)
 const GRID_LEFT := ROW_CENTRE_X - BODY_WIDTH * .5 + TILE_SIZE.x * .5
 const Thumbnails := preload("res://scripts/thumbnail_cache.gd")
 const COVER_BYTES := 2 * 1024 * 1024
-const FOLDER := Color(0.98, 0.78, 0.36)
+const FOLDER := AMBER
 const ROW_BASE := 100
 const FIELD_BASE := 200
 const SYSTEM_EDITOR := 239
@@ -2250,15 +2250,20 @@ func _draw_scrollbar(span: Vector2) -> void:
 	_button(
 		SCROLLBAR, "", Vector2(SCROLLBAR_X, span.x - span.y * .5), Vector2(SCROLLBAR_WIDTH, span.y)
 	)
-	_buttons.back().base_color = Color(TEXT, 0.06)
+	_buttons.back().base_color = Color(TEXT, 0.05)
+	_buttons.back().node.material_override.set_shader_parameter(
+		"corner_radius", SCROLLBAR_WIDTH * 0.5
+	)
+	_buttons.back().node.material_override.set_shader_parameter("border_width", 0.0)
 	# Keep the generous ray target while giving the visible rail equal edge padding.
 	_buttons.back().rect = Rect2(
 		SCROLLBAR_X - SCROLLBAR_HIT_WIDTH * .5, span.x - span.y, SCROLLBAR_HIT_WIDTH, span.y
 	)
 	var thumb := span.y * float(_lines()) / _line_count()
 	_bar_thumb = _decoration(
-		Vector2(.010, thumb), Vector2(SCROLLBAR_X, span.x - thumb * .5), Color(TEXT, 0.32)
+		Vector2(.010, thumb), Vector2(SCROLLBAR_X, span.x - thumb * .5), Color(TEXT, 0.30)
 	)
+	_bar_thumb.material_override.set_shader_parameter("corner_radius", 0.005)
 	_bar_thumb.material_override.render_priority = 13
 
 
@@ -2297,7 +2302,10 @@ func _setting_heading(
 	var card := _quad(
 		Vector2(BODY_WIDTH, _pitch() - SETTING_CARD_GAP), Vector3(0, 0, -0.001), CARD, 11
 	)
-	card.material_override.set_shader_parameter("corner_radius", 0.02)
+	card.material_override.set_shader_parameter("corner_radius", 0.022)
+	card.material_override.set_shader_parameter("border_width", 0.0015)
+	card.material_override.set_shader_parameter("sheen", 0.032)
+	card.material_override.set_shader_parameter("rim_light", 0.06)
 	node.add_child(card)
 	var title: Label3D = node.get_child(0)
 	title.position = Vector3(SETTING_TITLE_X, 0.014 if not hint.is_empty() else 0, 0.004)
@@ -2355,8 +2363,13 @@ func _setting_group(target: int, row: Dictionary, centre: Vector2, _first: bool)
 	var node: MeshInstance3D = button.node
 	if node.get_child_count() > 1:
 		node.get_child(1).visible = false
+	var accent_bar := _quad(
+		Vector2(0.006, 0.022), Vector3(SETTING_TITLE_X - 0.028, -0.012, 0.004), ACCENT, 12
+	)
+	accent_bar.material_override.set_shader_parameter("corner_radius", 0.003)
+	node.add_child(accent_bar)
 	var title: Label3D = node.get_child(0)
-	title.position = Vector3(SETTING_TITLE_X - 0.03, -0.012, 0.004)
+	title.position = Vector3(SETTING_TITLE_X - 0.012, -0.012, 0.004)
 	title.font_size = 17
 	title.font = ui_font_bold()
 	title.modulate = ACCENT
@@ -2411,8 +2424,10 @@ func _tile(target: int, row: Dictionary, centre: Vector2) -> void:
 	name.position = Vector3(0, -0.06, 0.004)
 	var picture := icon in ["video", "image"]
 	var area_size := Vector2(TILE_SIZE.x - .02, TILE_SIZE.y - .10)
-	var area := _quad(area_size, Vector3(0, 0.04, 0.003), WELL if picture else Color(TILE, 0.0), 12)
-	area.material_override.set_shader_parameter("corner_radius", 0.012)
+	var area := _quad(area_size, Vector3(0, 0.04, 0.003), WELL, 12)
+	area.material_override.set_shader_parameter("corner_radius", 0.014)
+	area.material_override.set_shader_parameter("border_width", 0.0014)
+	area.material_override.set_shader_parameter("border_color", OUTLINE)
 	node.add_child(area)
 	var shown: Texture2D = _picture(row) if picture else null
 	if shown:
@@ -2421,7 +2436,7 @@ func _tile(target: int, row: Dictionary, centre: Vector2) -> void:
 		var glyph := _icon(
 			icon,
 			Vector3(0, 0.04, 0.005),
-			0.065 if picture else 0.1,
+			0.062 if picture else 0.088,
 			MUTED if picture else (FOLDER if icon == "folder" else TEXT),
 			node
 		)
@@ -2436,15 +2451,20 @@ func _tile(target: int, row: Dictionary, centre: Vector2) -> void:
 	if progress >= 0.0:
 		var span := area_size.x - 0.03
 		var track := _quad(
-			Vector2(span, 0.005), Vector3(0, bottom + 0.0045, 0.005), Color(0, 0, 0, 0.55), 13
+			Vector2(span, 0.0055),
+			Vector3(0, bottom + 0.0055, 0.005),
+			Color(0.02, 0.03, 0.04, 0.72),
+			13
 		)
+		track.material_override.set_shader_parameter("corner_radius", 0.00275)
 		node.add_child(track)
 		var fill := _quad(
-			Vector2(maxf(0.005, span * progress), 0.005),
-			Vector3(-span * 0.5 + maxf(0.005, span * progress) * 0.5, bottom + 0.0045, 0.006),
+			Vector2(maxf(0.005, span * progress), 0.0055),
+			Vector3(-span * 0.5 + maxf(0.005, span * progress) * 0.5, bottom + 0.0055, 0.006),
 			ACCENT,
 			14
 		)
+		fill.material_override.set_shader_parameter("corner_radius", 0.00275)
 		node.add_child(fill)
 	var detail := str(row.get("detail", ""))
 	if not detail.is_empty():
@@ -2452,19 +2472,21 @@ func _tile(target: int, row: Dictionary, centre: Vector2) -> void:
 		var text := _fit_title(detail, "", TILE_SIZE.x - 0.06, 14)
 		var width := ui_font().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x * 0.0012
 		var right := area_size.x * 0.5 - 0.008
-		var y := bottom + 0.022
+		var y := bottom + 0.023
 		var chip := _quad(
 			Vector2(width + 0.018, 0.026),
 			Vector3(right - (width + 0.018) * 0.5, y, 0.005),
-			Color(0.0, 0.0, 0.0, 0.62),
+			Color(0.026, 0.034, 0.049, 0.84),
 			13
 		)
 		chip.material_override.set_shader_parameter("corner_radius", 0.013)
+		chip.material_override.set_shader_parameter("border_width", 0.0012)
+		chip.material_override.set_shader_parameter("border_color", PANEL_EDGE)
 		node.add_child(chip)
 		var badge := _label(text, Vector3(right - 0.009, y, 0.006), 14, node)
 		badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		badge.render_priority = 14
-		badge.modulate = Color(TEXT, 0.92)
+		badge.modulate = Color(TEXT, 0.96)
 
 
 ## The current choice is lit by colour (tinted tile, accent text), not a solid accent fill.
@@ -2473,8 +2495,8 @@ func _lit(selected: bool) -> void:
 		return
 	var button: Dictionary = _buttons.back()
 	button.base_color = SELECTED
-	button.foreground = ACCENT
-	button.node.get_child(0).modulate = ACCENT
+	button.foreground = ACCENT_HOVER
+	button.node.get_child(0).modulate = ACCENT_HOVER
 
 
 ## Page title at the top-left of the browser.
@@ -2493,7 +2515,10 @@ const TAB_GAP := 0.006
 func _tab_track(size: Vector2) -> void:
 	var track := _quad(size, Vector3(PANEL_CENTRE.x, HEADER_Y, 0.001), WELL, 11)
 	track.material_override.set_shader_parameter("corner_radius", size.y * 0.5)
+	track.material_override.set_shader_parameter("border_width", 0.0015)
+	track.material_override.set_shader_parameter("border_color", OUTLINE)
 	track.material_override.set_shader_parameter("sheen", 0.0)
+	track.material_override.set_shader_parameter("rim_light", 0.0)
 	add_child(track)
 	_decorations.append(track)
 
@@ -2503,7 +2528,6 @@ func _tab_track(size: Vector2) -> void:
 func _tab_button(target: int, text: String, centre: Vector2, width: float, current: bool) -> void:
 	_control_button(target, text, centre, width)
 	var button: Dictionary = _buttons.back()
-	button["no_ring"] = true
 	button.node.material_override.set_shader_parameter("corner_radius", CONTROL_HEIGHT * 0.5)
 	above_card(button.node)  # Same-priority transparent quads sort by origin, not by z.
 	var label: Label3D = button.node.get_child(0)
@@ -2670,13 +2694,36 @@ func _row_button(
 			server_browser.fit_picture(preview, picture, preview.mesh.size)
 		node.add_child(preview)
 	else:
-		_icon(
+		var badge_row := section != Section.SETTINGS and not icon.is_empty()
+		var icon_tint: Color = _buttons.back().foreground
+		if badge_row and not selected:
+			if icon == "folder":
+				icon_tint = FOLDER
+			elif icon == "plus":
+				icon_tint = ACCENT
+			elif icon == "trash":
+				icon_tint = Color(0.98, 0.45, 0.45)
+			else:
+				icon_tint = Color(0.84, 0.92, 0.96)
+		var glyph := _icon(
 			icon,
-			Vector3(-0.565, 0, 0.004),
-			CONTROL_ICON_SIZE if section == Section.SETTINGS else 0.045,
-			_buttons.back().foreground,
+			Vector3(-0.562 if badge_row else -0.565, 0, 0.005 if badge_row else 0.004),
+			0.036 if badge_row else (CONTROL_ICON_SIZE if section == Section.SETTINGS else 0.045),
+			icon_tint,
 			node
 		)
+		if badge_row:
+			glyph.material_override.render_priority = 13
+			var badge := _quad(
+				Vector2(0.060, 0.060), Vector3(0, 0, -0.002), SELECTED if selected else WELL, 12
+			)
+			badge.material_override.set_shader_parameter("corner_radius", 0.015)
+			badge.material_override.set_shader_parameter("border_width", 0.0014)
+			badge.material_override.set_shader_parameter(
+				"border_color", SELECTED_RING if selected else OUTLINE
+			)
+			badge.material_override.set_shader_parameter("sheen", 0.022)
+			glyph.add_child(badge)
 	if not detail.is_empty():
 		var info := _label(
 			_fit_title(detail, "", 1.08, 14) if stack_detail else detail,
@@ -2690,7 +2737,7 @@ func _row_button(
 		info.modulate = MUTED
 
 
-const NAV_IDLE := Color(0.70, 0.76, 0.85)
+const NAV_IDLE := Color(0.68, 0.75, 0.82)
 const NAV_WIDTH := 0.36
 const NAV_HEIGHT := 0.078
 static var _brand_texture: Texture2D
@@ -2698,17 +2745,27 @@ static var _brand_texture: Texture2D
 
 ## App mark and name at the top of the navigation column.
 func _draw_brand(column: MeshInstance3D) -> void:
+	var frame := _quad(
+		Vector2.ONE * 0.066, Vector3(-NAV_WIDTH * .5 + 0.048, 0.495, 0.003), WELL, 11
+	)
+	frame.material_override.set_shader_parameter("corner_radius", 0.016)
+	frame.material_override.set_shader_parameter("border_width", 0.0016)
+	frame.material_override.set_shader_parameter("border_color", PANEL_EDGE)
+	frame.material_override.set_shader_parameter("sheen", 0.03)
+	frame.material_override.set_shader_parameter("rim_light", 0.12)
+	column.add_child(frame)
 	var mark := _quad(
-		Vector2.ONE * 0.056, Vector3(-NAV_WIDTH * .5 + 0.05, 0.495, 0.004), Color.WHITE, 12
+		Vector2.ONE * 0.056, Vector3(-NAV_WIDTH * .5 + 0.048, 0.495, 0.005), Color.WHITE, 12
 	)
 	# Clip to the icon's own squircle; the source image has light corners.
 	mark.material_override.set_shader_parameter("corner_radius", 0.013)
 	_show_picture(mark, _brand())
 	column.add_child(mark)
-	var name := _label("Immivio", Vector3(-NAV_WIDTH * .5 + 0.094, 0.495, 0.004), 26, column)
+	var name := _label("Immivio", Vector3(-NAV_WIDTH * .5 + 0.098, 0.495, 0.004), 26, column)
 	name.font = ui_font_bold()
+	name.modulate = TEXT
 	name.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	column.add_child(_quad(Vector2(NAV_WIDTH - 0.02, 0.002), Vector3(0, 0.45, 0.003), DIVIDER, 12))
+	column.add_child(_quad(Vector2(NAV_WIDTH - 0.02, 0.002), Vector3(0, 0.445, 0.003), DIVIDER, 12))
 
 
 ## The launcher icon is far larger than its spot here: keep one small, mipmapped copy.
@@ -2724,13 +2781,12 @@ static func _brand() -> Texture2D:
 
 
 ## Navigation entry on the angled column: idle rows rest on the panel itself; the
-## current one is a tinted pill with an accent icon, a bright heavier label and a
-## short accent bar at its leading edge. Hover alone draws a ring.
+## current one is a tinted glass pill with an accent icon, crisp ring, bright bold
+## label and a luminous leading bar.
 func _nav_button(target: int, text: String, icon: String, centre: Vector2, selected: bool) -> void:
 	_control_button(target, text, centre, NAV_WIDTH, true, "", false, _side)
 	var button: Dictionary = _buttons.back()
 	button.base_color = SELECTED if selected else Color(TILE, 0.0)
-	button["no_ring"] = true
 	var node: MeshInstance3D = button.node
 	node.mesh.size.y = NAV_HEIGHT
 	node.material_override.set_shader_parameter("surface_size", node.mesh.size)
@@ -2742,11 +2798,11 @@ func _nav_button(target: int, text: String, icon: String, centre: Vector2, selec
 	label.font_size = 20
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	label.modulate = TEXT if selected else NAV_IDLE
-	_icon(icon, Vector3(-0.118, 0, 0.004), 0.036, ACCENT if selected else NAV_IDLE, node)
+	_icon(icon, Vector3(-0.118, 0, 0.004), 0.036, ACCENT_HOVER if selected else NAV_IDLE, node)
 	var marker := _quad(
-		Vector2(0.007, NAV_HEIGHT * 0.42), Vector3(-NAV_WIDTH * .5 + 0.02, 0, 0.004), ACCENT, 12
+		Vector2(0.006, NAV_HEIGHT * 0.44), Vector3(-NAV_WIDTH * .5 + 0.02, 0, 0.004), ACCENT, 12
 	)
-	marker.material_override.set_shader_parameter("corner_radius", 0.0035)
+	marker.material_override.set_shader_parameter("corner_radius", 0.003)
 	marker.visible = selected
 	node.add_child(marker)
 
@@ -2788,7 +2844,7 @@ func _update_navigation_selection() -> void:
 		label.modulate = TEXT if selected else NAV_IDLE
 		label.font = ui_font_bold() if selected else ui_font()
 		var icon: MeshInstance3D = button.node.get_child(1)
-		icon.material_override.albedo_color = ACCENT if selected else NAV_IDLE
+		icon.material_override.albedo_color = ACCENT_HOVER if selected else NAV_IDLE
 		if button.node.get_child_count() > 2:
 			button.node.get_child(2).visible = selected
 

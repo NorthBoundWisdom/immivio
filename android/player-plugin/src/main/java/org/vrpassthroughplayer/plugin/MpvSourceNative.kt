@@ -56,7 +56,7 @@ internal object MpvSourceNative {
     @JvmStatic external fun setSpeed(handle: Long, speed: Double): Boolean
 
     /**
-     * Coalesced control request. -1 auto, 0 disabled, or an actual track-list id; volume 0..100.
+     * Coalesced control request. -1 auto, 0 disabled, or an actual track-list id; volume 0..130.
      */
     @JvmStatic
     external fun setAudio(handle: Long, trackId: Int, volume: Double, muted: Boolean): Boolean

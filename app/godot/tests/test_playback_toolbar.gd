@@ -60,12 +60,38 @@ func _run() -> void:
 	menu.test_activate(107)
 	check(operations == ["stop"], "Single close action uses stop-and-return production route")
 	for button in menu.controls_snapshot():
-		if button.target == menu.SEEK:
+		if button.target in [menu.SEEK, menu.VOLUME_MUTE, menu.VOLUME_SLIDER, menu.VOLUME_RESET]:
+			check(
+				is_equal_approx(button.rect.get_center().y, menu.BAR_SEEK_Y),
+				"Progress-row control sits on BAR_SEEK_Y: %d" % button.target
+			)
 			continue
 		check(
 			button.rect.position.y > menu.BAR_SEEK_Y,
 			"Every toolbar/bookmark button is above timeline: %d" % button.target
 		)
+	var row_buttons: Array = menu.controls_snapshot().filter(
+		func(button):
+			return (
+				button.target
+				in [menu.SEEK, menu.VOLUME_MUTE, menu.VOLUME_SLIDER, menu.VOLUME_RESET]
+			)
+	)
+	check(row_buttons.size() == 4, "Progress row exposes seek and inline volume controls")
+	for i in row_buttons.size():
+		var rect_i: Rect2 = row_buttons[i].rect
+		check(
+			rect_i.position.x >= -menu.BAR_WIDTH / 2.0 and rect_i.end.x <= menu.BAR_WIDTH / 2.0,
+			"Progress-row control stays inside BAR_WIDTH: %d" % row_buttons[i].target
+		)
+		for j in range(i + 1, row_buttons.size()):
+			check(
+				not rect_i.intersects(row_buttons[j].rect),
+				(
+					"Progress-row controls %d and %d do not overlap"
+					% [row_buttons[i].target, row_buttons[j].target]
+				)
+			)
 	var status := menu.device_status
 	check(
 		status.position.y - status.HEIGHT / 2 > menu.BAR_SEEK_Y,

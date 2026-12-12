@@ -13,6 +13,11 @@ signal adjustment_committed
 const STEP_BACK := 226
 const STEP_FORWARD := 227
 const SEEK := 200
+const VOLUME_MUTE := 230
+const VOLUME_SLIDER := 231
+const VOLUME_RESET := 232
+const PlaybackPreferences := preload("res://scripts/playback_preferences.gd")
+const VOLUME_BOOST := AMBER
 const QUICK_SCREEN := 223
 const BROWSE := 225
 var controls_opacity := 0.86
@@ -31,9 +36,12 @@ const MODE_PROJECTION := 130
 const MODE_STEREO := 140
 const MODE_LENS := 150
 const LENS_FOVS := [180, 190, 200, 220]
-## Timeline width: the slim bar while watching, the full width in the expanded panel.
-const BAR_SEEK := 0.82
+## Timeline and inline volume layout on the bottom transport row.
+const BAR_SEEK := 0.56
+const BAR_SEEK_X := -0.14
 const BAR_SEEK_Y := -0.08
+const BAR_VOLUME_X := 0.408
+const BAR_VOLUME_WIDTH := 0.136
 const HEADER_Y := 0.13
 const BAR_WIDTH := 1.16  # transport backdrop; the playback library aligns with it
 const HEADER_CLOSE_SIZE := 0.072
@@ -127,6 +135,7 @@ var _adjustment := ""
 var _seek_hand := ""
 var _seek_start := -1
 var _seek_preview := -1
+var _volume_hand := ""
 var _grade_page := 0
 var _adjust_hand := ""
 var _adjust_target := -1
@@ -153,6 +162,11 @@ var _elapsed: Label3D
 var _duration: Label3D
 var _progress: MeshInstance3D
 var _thumb: MeshInstance3D
+var _volume_fill: MeshInstance3D
+var _volume_boost_fill: MeshInstance3D
+var _volume_knob: MeshInstance3D
+var _volume_mute_button: Dictionary = {}
+var _volume_reset_button: Dictionary = {}
 var _modes: Dictionary = {}  # bar button target -> its mode caption
 var _mode_open := false
 var _quick_open := ""
@@ -300,6 +314,7 @@ func has_pointer_capture() -> bool:
 		not choices.capture.is_empty()
 		or not bookmarks.capture.is_empty()
 		or not _seek_hand.is_empty()
+		or not _volume_hand.is_empty()
 		or not _adjust_hand.is_empty()
 	)
 
@@ -326,6 +341,7 @@ func dismiss() -> void:
 	bookmarks.reset()
 	_seek_hand = ""
 	_seek_preview = -1
+	_finish_volume()
 	_finish_adjustment()
 	_adjustment = ""
 	_subtitle_open = false
@@ -354,6 +370,7 @@ func _reset_navigation() -> void:
 	bookmarks.reset()
 	_seek_hand = ""
 	_seek_preview = -1
+	_finish_volume()
 	_finish_adjustment()
 	_adjustment = ""
 	_subtitle_open = false
@@ -441,6 +458,7 @@ func _refresh_live_values() -> void:
 				18
 			)
 	_refresh_progress()
+	_refresh_volume()
 	_refresh_adjustments()
 	if not _quick_open.is_empty():
 		playback_popups.refresh_values()
@@ -602,6 +620,11 @@ func _reset_draw_fields() -> void:
 	_thumb = null
 	_elapsed = null
 	_duration = null
+	_volume_fill = null
+	_volume_boost_fill = null
+	_volume_knob = null
+	_volume_mute_button = {}
+	_volume_reset_button = {}
 	_status = null
 	_modes = {}
 	_reset_popup_fields()
@@ -648,8 +671,8 @@ func _draw_uncached() -> void:
 	_update_highlights()
 
 
-## One compact row of available playback actions above the timeline.
-## Settings open separate popups; audio gain belongs to the system.
+## One compact row of available playback actions above the timeline and inline volume.
+## Settings open separate popups; software volume and mute live on the progress row.
 func _draw_bar() -> void:
 	_set_backdrop(Vector2(BAR_WIDTH, 0.20), Vector2(0, -0.02))
 	_backdrop.material_override.set_shader_parameter(
@@ -659,10 +682,15 @@ func _draw_bar() -> void:
 	_title_pill = _quad(Vector2(0.60, DeviceStatus.HEIGHT), Vector3(0, HEADER_Y, 0.002), TILE, 11)
 	_title_pill.set_meta("xr_ui_panel", true)
 	_title_pill.material_override.set_shader_parameter("corner_radius", DeviceStatus.HEIGHT / 2)
+	_title_pill.material_override.set_shader_parameter("border_width", 0.0018)
+	_title_pill.material_override.set_shader_parameter("border_color", PANEL_EDGE)
+	_title_pill.material_override.set_shader_parameter("sheen", 0.04)
+	_title_pill.material_override.set_shader_parameter("rim_light", 0.12)
 	add_child(_title_pill)
 	_decorations.append(_title_pill)
 	_title = _label("", Vector3(0, HEADER_Y, 0.006), 18)
 	_title.font = ui_font_bold()
+	_title.modulate = TEXT
 	var has_video: bool = _state.get("has_video", false)
 	# Queue, library and playback timing on the left; picture and captions on the right.
 	var playback := [
@@ -748,12 +776,22 @@ func _draw_bar() -> void:
 	_bar_drawn = _bar_key()
 	if has_video:
 		var step := int(_state.get("seek_step", 10))
-		_button(
-			STEP_BACK, "−%d s" % step, Vector2(-0.085, -0.032), Vector2(0.12, 0.04), _can_seek()
-		)
-		_button(
-			STEP_FORWARD, "+%d s" % step, Vector2(0.085, -0.032), Vector2(0.12, 0.04), _can_seek()
-		)
+		for spec in [[STEP_BACK, "−%d s" % step, -0.085], [STEP_FORWARD, "+%d s" % step, 0.085]]:
+			_button(
+				int(spec[0]),
+				str(spec[1]),
+				Vector2(float(spec[2]), -0.032),
+				Vector2(0.12, 0.04),
+				_can_seek()
+			)
+			var chip: Dictionary = _buttons.back()
+			chip.base_color = CARD
+			chip.foreground = Color(0.84, 0.90, 0.95)
+			chip.node.material_override.set_shader_parameter("surface_color", CARD)
+			chip.node.material_override.set_shader_parameter("corner_radius", 0.02)
+			var chip_label: Label3D = chip.node.get_child(0)
+			chip_label.font_size = 15
+			chip_label.modulate = chip.foreground if _can_seek() else MUTED * Color(0.7, 0.7, 0.7)
 	_seek_bar(BAR_SEEK_Y)
 	_place_device_status(Vector2(0, HEADER_Y))
 	bookmarks.draw(false, false)
@@ -883,7 +921,7 @@ func press_pointer(hand: String, origin: Vector3, direction: Vector3, tracked: b
 		return true
 	if not bookmarks.capture.is_empty():
 		return true
-	for owner in [_adjust_hand, _seek_hand]:
+	for owner in [_adjust_hand, _seek_hand, _volume_hand]:
 		if not owner.is_empty() and owner != hand:
 			return false
 	update_pointer(hand, origin, direction, tracked)
@@ -894,6 +932,11 @@ func press_pointer(hand: String, origin: Vector3, direction: Vector3, tracked: b
 		_seek_hand = hand
 		_seek_start = _seek_at(float(hit.point.x))
 		_seek_preview = _seek_start
+		return true
+	if not hit.is_empty() and int(hit.target) == VOLUME_SLIDER:
+		_volume_hand = hand
+		adjustment_requested.emit("volume", _volume_at(float(hit.point.x)))
+		refresh_values()
 		return true
 	if not hit.is_empty() and _adjust_rows.has(int(hit.target)):
 		if not _adjust_hand.is_empty() and _adjust_hand != hand:
@@ -913,6 +956,8 @@ func cancel_pointer(hand: String) -> void:
 	if hand == _seek_hand:
 		_seek_hand = ""
 		_seek_preview = -1
+	if hand == _volume_hand:
+		_finish_volume()
 	release_pointer(hand, Vector3.ZERO, Vector3.ZERO, false)
 	_show_slider_only()
 	super(hand)
@@ -932,6 +977,14 @@ func update_pointer(hand: String, origin: Vector3, direction: Vector3, tracked: 
 			var seek_point: Variant = _plane_point(origin, direction)
 			if seek_point != null:
 				_seek_preview = _seek_at(float(seek_point.x))
+	if hand == _volume_hand:
+		if not tracked or not visible:
+			_finish_volume()
+		else:
+			var volume_point: Variant = _plane_point(origin, direction)
+			if volume_point != null:
+				adjustment_requested.emit("volume", _volume_at(float(volume_point.x)))
+				refresh_values()
 	if hand == _adjust_hand:
 		if not visible or not tracked:
 			_finish_adjustment()
@@ -954,6 +1007,8 @@ func release_pointer(hand: String, _origin: Vector3, _direction: Vector3, _track
 		_seek_preview = -1
 		if _tracked and visible and _can_seek() and target >= 0:
 			seek_requested.emit(target)
+	if hand == _volume_hand:
+		_finish_volume()
 	if hand == _adjust_hand:
 		_finish_adjustment()
 		_show_slider_only()
@@ -1060,7 +1115,21 @@ func _bar_key() -> String:
 
 func _seek_at(x: float) -> int:
 	return roundi(
-		clampf((x + BAR_SEEK / 2) / BAR_SEEK, 0.0, 1.0) * int(_state.get("duration_ms", 0))
+		(
+			clampf((x - (BAR_SEEK_X - BAR_SEEK / 2)) / BAR_SEEK, 0.0, 1.0)
+			* int(_state.get("duration_ms", 0))
+		)
+	)
+
+
+func _volume_at(x: float) -> float:
+	var left := BAR_VOLUME_X - BAR_VOLUME_WIDTH / 2.0
+	var fraction := clampf((x - left) / BAR_VOLUME_WIDTH, 0.0, 1.0)
+	var raw := fraction * PlaybackPreferences.VOLUME_MAX
+	return clampf(
+		snappedf(raw, PlaybackPreferences.VOLUME_STEP),
+		PlaybackPreferences.VOLUME_MIN,
+		PlaybackPreferences.VOLUME_MAX
 	)
 
 
@@ -1139,19 +1208,132 @@ func _on_choice_changed(key: String, value: Variant) -> void:
 
 
 func _seek_bar(y: float) -> void:
-	_button(SEEK, "", Vector2(0, y), Vector2(BAR_SEEK + 0.06, 0.05), _can_seek())
+	_button(SEEK, "", Vector2(BAR_SEEK_X, y), Vector2(BAR_SEEK + 0.06, 0.05), _can_seek())
 	_buttons.back().base_color = Color(TILE, 0.0)  # the track itself is the visible part
-	_decoration(Vector2(BAR_SEEK, 0.008), Vector2(0, y), TRACK)
-	_progress = _decoration(Vector2(BAR_SEEK, 0.008), Vector2(0, y), ACCENT)
-	_thumb = _decoration(Vector2(0.024, 0.024), Vector2(0, y), Color.WHITE)
+	var seek_track := _decoration(Vector2(BAR_SEEK, 0.008), Vector2(BAR_SEEK_X, y), TRACK)
+	seek_track.material_override.set_shader_parameter("corner_radius", 0.004)
+	_progress = _decoration(Vector2(BAR_SEEK, 0.008), Vector2(BAR_SEEK_X, y), ACCENT)
+	_progress.material_override.set_shader_parameter("corner_radius", 0.004)
+	_thumb = _decoration(Vector2(0.022, 0.022), Vector2(BAR_SEEK_X, y), Color(0.97, 0.99, 0.98))
+	_thumb.material_override.set_shader_parameter("corner_radius", 0.011)
+	_thumb.material_override.set_shader_parameter("border_width", 0.0022)
+	_thumb.material_override.set_shader_parameter("border_color", ACCENT)
+	_thumb.material_override.set_shader_parameter("rim_light", 0.12)
 	_progress.material_override.render_priority = 13
 	_thumb.material_override.render_priority = 14
-	_elapsed = _label("", Vector3(-BAR_SEEK / 2 - 0.035, y, 0.004), 18)
+	_elapsed = _label("", Vector3(BAR_SEEK_X - BAR_SEEK / 2 - 0.032, y, 0.004), 18)
 	_elapsed.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_duration = _label("", Vector3(BAR_SEEK / 2 + 0.035, y, 0.004), 18)
+	_elapsed.modulate = TEXT
+	_duration = _label("", Vector3(BAR_SEEK_X + BAR_SEEK / 2 + 0.032, y, 0.004), 18)
 	_duration.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_duration.modulate = MUTED
 	_refresh_progress()
+	_volume_bar(y)
+
+
+func _volume_bar(y: float) -> void:
+	var divider := _decoration(Vector2(0.002, 0.026), Vector2(0.270, y), DIVIDER)
+	divider.material_override.set_shader_parameter("corner_radius", 0.001)
+	_glyph(VOLUME_MUTE, "sound", Vector2(0.300, y), 0.040, true, I18n.t("Mute"))
+	_volume_mute_button = _buttons.back()
+	_volume_mute_button["tip_below"] = true
+	_button(
+		VOLUME_SLIDER, "", Vector2(BAR_VOLUME_X, y), Vector2(BAR_VOLUME_WIDTH + 0.020, 0.05), true
+	)
+	_buttons.back().base_color = Color(TILE, 0.0)
+	var vol_track := _decoration(Vector2(BAR_VOLUME_WIDTH, 0.008), Vector2(BAR_VOLUME_X, y), TRACK)
+	vol_track.material_override.set_shader_parameter("corner_radius", 0.004)
+	_volume_fill = _decoration(Vector2(BAR_VOLUME_WIDTH, 0.008), Vector2(BAR_VOLUME_X, y), ACCENT)
+	_volume_fill.material_override.set_shader_parameter("corner_radius", 0.004)
+	_volume_fill.material_override.render_priority = 13
+	_volume_boost_fill = _decoration(
+		Vector2(BAR_VOLUME_WIDTH, 0.008), Vector2(BAR_VOLUME_X, y), VOLUME_BOOST
+	)
+	_volume_boost_fill.material_override.set_shader_parameter("corner_radius", 0.004)
+	_volume_boost_fill.material_override.render_priority = 13
+	var unity_x := (
+		BAR_VOLUME_X
+		- BAR_VOLUME_WIDTH / 2.0
+		+ BAR_VOLUME_WIDTH * (PlaybackPreferences.VOLUME_DEFAULT / PlaybackPreferences.VOLUME_MAX)
+	)
+	var notch := _decoration(Vector2(0.003, 0.016), Vector2(unity_x, y), Color(TEXT, 0.60))
+	notch.material_override.set_shader_parameter("corner_radius", 0.0015)
+	notch.material_override.render_priority = 13
+	_volume_knob = _decoration(
+		Vector2(0.020, 0.020), Vector2(BAR_VOLUME_X, y), Color(0.97, 0.99, 0.98)
+	)
+	_volume_knob.material_override.set_shader_parameter("corner_radius", 0.010)
+	_volume_knob.material_override.set_shader_parameter("border_width", 0.0020)
+	_volume_knob.material_override.set_shader_parameter("border_color", ACCENT)
+	_volume_knob.material_override.set_shader_parameter("rim_light", 0.12)
+	_volume_knob.material_override.render_priority = 14
+	_button(VOLUME_RESET, "100%", Vector2(0.525, y), Vector2(0.064, 0.038), true)
+	_volume_reset_button = _buttons.back()
+	_volume_reset_button.base_color = Color(TILE, 0.0)
+	_volume_reset_button.node.material_override.set_shader_parameter("corner_radius", 0.019)
+	_volume_reset_button["tip_below"] = true
+	_volume_reset_button.node.get_child(0).font_size = 15
+	_tips[VOLUME_RESET] = I18n.t("Reset volume to 100%")
+	_refresh_volume()
+
+
+func _refresh_volume() -> void:
+	if not is_instance_valid(_volume_fill) or not is_instance_valid(_volume_knob):
+		return
+	var vol: float = PlaybackPreferences.volume(
+		_state.get("volume", PlaybackPreferences.VOLUME_DEFAULT)
+	)
+	var is_muted: bool = bool(_state.get("muted", false))
+	var effective := 0.0 if is_muted else vol
+	var fraction := clampf(effective / PlaybackPreferences.VOLUME_MAX, 0.0, 1.0)
+	var unity_fraction := PlaybackPreferences.VOLUME_DEFAULT / PlaybackPreferences.VOLUME_MAX
+	var left := BAR_VOLUME_X - BAR_VOLUME_WIDTH / 2.0
+	var base_fraction := minf(fraction, unity_fraction)
+	var boost_fraction := maxf(0.0, fraction - unity_fraction)
+	var boosted := not is_muted and vol > PlaybackPreferences.VOLUME_DEFAULT
+	var volume_ink := MUTED if is_muted else (VOLUME_BOOST if boosted else TEXT)
+	_volume_fill.visible = base_fraction > 0.0
+	_volume_fill.mesh.size.x = maxf(0.001, BAR_VOLUME_WIDTH * base_fraction)
+	_volume_fill.position.x = left + BAR_VOLUME_WIDTH * base_fraction / 2.0
+	_volume_fill.material_override.set_shader_parameter("surface_size", _volume_fill.mesh.size)
+	_volume_fill.material_override.set_shader_parameter("surface_color", ACCENT)
+	_volume_boost_fill.visible = boost_fraction > 0.0
+	_volume_boost_fill.mesh.size.x = maxf(0.001, BAR_VOLUME_WIDTH * boost_fraction)
+	_volume_boost_fill.position.x = (
+		left + BAR_VOLUME_WIDTH * (unity_fraction + boost_fraction / 2.0)
+	)
+	_volume_boost_fill.material_override.set_shader_parameter(
+		"surface_size", _volume_boost_fill.mesh.size
+	)
+	_volume_knob.position.x = left + BAR_VOLUME_WIDTH * fraction
+	_volume_knob.material_override.set_shader_parameter(
+		"surface_color",
+		Color(1.0, 0.96, 0.88) if boosted else (MUTED if is_muted else Color(0.97, 0.99, 0.98))
+	)
+	_volume_knob.material_override.set_shader_parameter(
+		"border_color", VOLUME_BOOST if boosted else (MUTED if is_muted else ACCENT)
+	)
+	if not _volume_mute_button.is_empty() and is_instance_valid(_volume_mute_button.node):
+		var icon_name := (
+			"mute"
+			if is_muted or is_zero_approx(vol)
+			else ("volume_low" if vol <= 50.0 else "sound")
+		)
+		_volume_mute_button.foreground = volume_ink
+		var icon_mat: StandardMaterial3D = _volume_mute_button.node.get_child(1).material_override
+		icon_mat.albedo_texture = Icons.texture(icon_name)
+		icon_mat.albedo_color = volume_ink
+		_tips[VOLUME_MUTE] = I18n.t("Unmute" if is_muted else "Mute")
+	if not _volume_reset_button.is_empty() and is_instance_valid(_volume_reset_button.node):
+		_volume_reset_button.foreground = volume_ink
+		var label: Label3D = _volume_reset_button.node.get_child(0)
+		label.text = "%d%%" % roundi(effective)
+		label.modulate = volume_ink
+		_tips[VOLUME_RESET] = (
+			I18n.t("Volume %d%%") % roundi(effective)
+			if not is_muted and is_equal_approx(vol, PlaybackPreferences.VOLUME_DEFAULT)
+			else I18n.t("Reset volume to 100%")
+		)
 
 
 func _can_seek() -> bool:
@@ -1166,11 +1348,12 @@ func _refresh_progress() -> void:
 		_seek_preview if _seek_preview >= 0 else int(_state.get("position_ms", 0)), 0, duration
 	)
 	var fraction := float(position) / duration if duration > 0 else 0.0
+	var left := BAR_SEEK_X - BAR_SEEK / 2.0
 	_progress.visible = fraction > 0
 	_progress.mesh.size.x = maxf(0.001, BAR_SEEK * fraction)
-	_progress.position.x = -BAR_SEEK / 2 + BAR_SEEK / 2 * fraction
+	_progress.position.x = left + BAR_SEEK / 2.0 * fraction
 	_progress.material_override.set_shader_parameter("surface_size", _progress.mesh.size)
-	_thumb.position.x = -BAR_SEEK / 2 + BAR_SEEK * fraction
+	_thumb.position.x = left + BAR_SEEK * fraction
 	_thumb.visible = _can_seek()
 	_elapsed.text = _time(position)
 	_duration.text = _time(duration) if duration > 0 else "--:--"
@@ -1187,10 +1370,13 @@ func _time(milliseconds: int) -> String:
 
 func _activate_hit(hit: Dictionary) -> void:
 	var target := int(hit.target)
-	if int(hit.target) == SEEK:
+	if target == SEEK:
 		if _can_seek():
-			var fraction := clampf((float(hit.point.x) + BAR_SEEK / 2) / BAR_SEEK, 0.0, 1.0)
-			seek_requested.emit(roundi(fraction * int(_state.duration_ms)))
+			seek_requested.emit(_seek_at(float(hit.point.x)))
+	elif target == VOLUME_SLIDER:
+		adjustment_requested.emit("volume", _volume_at(float(hit.point.x)))
+		adjustment_committed.emit()
+		refresh_values()
 	else:
 		super._activate_hit(hit)
 
@@ -1198,6 +1384,15 @@ func _activate_hit(hit: Dictionary) -> void:
 func _activate(target: int) -> void:
 	if target == BROWSE:
 		recent_requested.emit()
+		return
+	if target == VOLUME_MUTE:
+		action_requested.emit("toggle_mute")
+		refresh_values()
+		return
+	if target == VOLUME_RESET:
+		adjustment_requested.emit("volume", PlaybackPreferences.VOLUME_DEFAULT)
+		adjustment_committed.emit()
+		refresh_values()
 		return
 	if _activate_slider_reset(target):
 		return
@@ -1293,35 +1488,64 @@ func _activate(target: int) -> void:
 func _update_highlights() -> void:
 	super._update_highlights()
 	for button in _buttons:
+		var hovered: bool = button.enabled and _hover.values().has(button.target)
+		var popup_active: bool = (
+			section == 0
+			and (
+				(POPUP_TARGETS.has(button.target) and _popup_is_open(POPUP_TARGETS[button.target]))
+				or (button.target == BookmarkMenu.LIST and bookmarks.opened)
+			)
+		)
+		if popup_active:
+			button.node.material_override.set_shader_parameter(
+				"surface_color", SELECTED_HOVER if hovered else SELECTED
+			)
+			button.node.material_override.set_shader_parameter(
+				"border_color", ACCENT if hovered else SELECTED_RING
+			)
+			button.node.material_override.set_shader_parameter("glow_color", SELECTED_GLOW)
 		if (
 			section == 0
-			and POPUP_TARGETS.has(button.target)
-			and _popup_is_open(POPUP_TARGETS[button.target])
-			and not _hover.values().has(button.target)
+			and (POPUP_TARGETS.has(button.target) or button.target == BookmarkMenu.LIST)
+			and button.target != 110
+			and button.node.get_child_count() > 1
 		):
-			button.node.material_override.set_shader_parameter("surface_color", SELECTED)
+			button.node.get_child(1).material_override.albedo_color = (
+				ACCENT_HOVER if popup_active else (button.foreground if button.enabled else MUTED)
+			)
 		if button.get("fixed_current", false):
 			button.node.material_override.set_shader_parameter("surface_color", SELECTED)
-	for button in _buttons:
+			button.node.material_override.set_shader_parameter("border_color", SELECTED_RING)
+			button.node.material_override.set_shader_parameter("glow_color", SELECTED_GLOW)
 		if section == 0 and button.target == 110:
 			var active: bool = button.enabled and int(_state.get("subtitle_track", 0)) != 0
 			button.node.get_child(1).material_override.albedo_color = (
-				ACCENT if active else (button.foreground if button.enabled else MUTED)
+				ACCENT
+				if active or popup_active
+				else (button.foreground if button.enabled else MUTED)
 			)
-			if active and not _hover.values().has(button.target):
+			if active and not hovered:
 				button.node.material_override.set_shader_parameter("surface_color", SELECTED)
+				button.node.material_override.set_shader_parameter("border_color", SELECTED_RING)
+				button.node.material_override.set_shader_parameter("glow_color", SELECTED_GLOW)
 		if section == 0 and button.target == 111:
 			button.node.get_child(1).material_override.albedo_color = (
 				ACCENT
 				if choices.opened == "audio_track"
 				else (button.foreground if button.enabled else MUTED)
 			)
-			if (
-				button.enabled
-				and not _hover.values().has(button.target)
-				and choices.opened == "audio_track"
-			):
+			if button.enabled and not hovered and choices.opened == "audio_track":
 				button.node.material_override.set_shader_parameter("surface_color", SELECTED)
+				button.node.material_override.set_shader_parameter("border_color", SELECTED_RING)
+				button.node.material_override.set_shader_parameter("glow_color", SELECTED_GLOW)
+		if section == 0 and button.target == VOLUME_MUTE and button.node.get_child_count() > 1:
+			button.node.get_child(1).material_override.albedo_color = button.foreground
+			if hovered and button.foreground == VOLUME_BOOST:
+				button.node.material_override.set_shader_parameter("border_color", VOLUME_BOOST)
+		if section == 0 and button.target == VOLUME_RESET:
+			button.node.get_child(0).modulate = button.foreground
+			if hovered and button.foreground == VOLUME_BOOST:
+				button.node.material_override.set_shader_parameter("border_color", VOLUME_BOOST)
 
 	if _slider_capture_visible:
 		_show_slider_only()
@@ -1481,6 +1705,13 @@ func _info_text() -> String:
 	return "\n".join(lines)
 
 
+func _finish_volume() -> void:
+	if _volume_hand.is_empty():
+		return
+	_volume_hand = ""
+	adjustment_committed.emit()
+
+
 func _finish_adjustment() -> void:
 	if _adjust_hand.is_empty():
 		return
@@ -1629,9 +1860,37 @@ func progress_snapshot() -> Dictionary:
 		"preview_ms": _seek_preview,
 		"elapsed": _elapsed.text,
 		"thumb_x": _thumb.position.x,
+		"bar_x": BAR_SEEK_X,
 		"bar_width": BAR_SEEK,
 		"duration_ms": int(_state.get("duration_ms", -1))
 	}
+
+
+func volume_snapshot() -> Dictionary:
+	if not visible or not is_instance_valid(_volume_knob):
+		return {}
+	var mute_icon := 0
+	if not _volume_mute_button.is_empty() and is_instance_valid(_volume_mute_button.node):
+		var tex: Texture2D = _volume_mute_button.node.get_child(1).material_override.albedo_texture
+		mute_icon = tex.get_instance_id() if tex else 0
+	var percent := ""
+	if not _volume_reset_button.is_empty() and is_instance_valid(_volume_reset_button.node):
+		percent = _volume_reset_button.node.get_child(0).text
+	var result := {
+		"visible": true,
+		"volume": float(_state.get("volume", PlaybackPreferences.VOLUME_DEFAULT)),
+		"muted": bool(_state.get("muted", false)),
+		"percent": percent,
+		"knob_x": _volume_knob.position.x,
+		"bar_x": BAR_VOLUME_X,
+		"bar_width": BAR_VOLUME_WIDTH,
+		"boost_visible": is_instance_valid(_volume_boost_fill) and _volume_boost_fill.visible,
+		"mute_icon_id": mute_icon,
+		"mute_tip": str(_tips.get(VOLUME_MUTE, "")),
+		"reset_tip": str(_tips.get(VOLUME_RESET, ""))
+	}
+	result.make_read_only()
+	return result
 
 
 func paint_state_key() -> int:

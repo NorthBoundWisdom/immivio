@@ -18,7 +18,7 @@ func _ready() -> void:
 	no_depth_test = true
 	render_priority = 120
 	outline_render_priority = 119
-	modulate = Color(0.75, 1.0, 0.8)
+	modulate = Color(0.55, 0.94, 0.79)
 
 
 func _process(delta: float) -> void:

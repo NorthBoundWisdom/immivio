@@ -227,7 +227,7 @@ func _set_background(transparent: bool) -> void:
 		else Environment.BG_COLOR
 	)
 	environment.background_color = (
-		Color(0, 0, 0, 0) if transparent or video_layer else Color(0.035, 0.045, 0.06, 1.0)
+		Color(0, 0, 0, 0) if transparent or video_layer else Color(0.028, 0.035, 0.048, 1.0)
 	)
 
 	_sync_video_backdrop()

@@ -304,7 +304,7 @@ struct Source final {
   std::vector<int64_t> audio_track_ids; // commands_mutex; from actual MPV track-list
   int desired_audio_id = -1;
   double desired_volume = 100;
-  bool desired_mute = false, audio_dirty = false;
+  bool desired_mute = false, audio_track_dirty = false, audio_gain_dirty = false;
   uint64_t snapshot_sequence = 0; // control thread only
   std::string state = "opening", details = "{}", error, render_error;
   double pixel_aspect = 1.0; // status_mutex; output coordinates remain packed source pixels
@@ -702,6 +702,7 @@ struct Source final {
       option("keepaspect", "no");
       option("audio-pitch-correction", "yes");
       option("audio", audio ? "auto" : "no");
+      option("volume-max", "130");
       option("pause", "yes");
       option("idle", "yes");
       option("keep-open", "yes");
@@ -850,8 +851,8 @@ struct Source final {
         if (loaded)
           dolby_color_mode(core);
 
-        bool set_play = false, play = false, set_audio = false, muted = false, set_subtitle = false,
-             seek_exact = true, set_speed = false;
+        bool set_play = false, play = false, set_audio_track = false, set_audio_gain = false,
+             muted = false, set_subtitle = false, seek_exact = true, set_speed = false;
         double speed = 1.0;
         bool set_sync = false, set_secondary = false;
         int secondary_id = 0;
@@ -891,8 +892,10 @@ struct Source final {
             seek = pending_seek_ms;
             seek_exact = pending_seek_exact;
             pending_seek_ms = -1;
-            set_audio = audio_dirty;
-            audio_dirty = false;
+            set_audio_track = audio_track_dirty;
+            audio_track_dirty = false;
+            set_audio_gain = audio_gain_dirty;
+            audio_gain_dirty = false;
             audio_id = desired_audio_id;
             volume = desired_volume;
             muted = desired_mute;
@@ -912,15 +915,18 @@ struct Source final {
         }
         if (set_speed)
           checked(mpv_set_property(core, "speed", MPV_FORMAT_DOUBLE, &speed), "MPV playback speed");
-        if (set_audio) {
+        if (set_audio_track) {
           const auto selected =
               audio_id < 0 ? "auto" : (audio_id == 0 ? "no" : std::to_string(audio_id));
           checked(mpv_set_property_string(core, "aid", selected.c_str()), "MPV audio track");
+        }
+        if (set_audio_gain) {
           checked(mpv_set_property(core, "volume", MPV_FORMAT_DOUBLE, &volume), "MPV volume");
           int mute = muted ? 1 : 0;
           checked(mpv_set_property(core, "mute", MPV_FORMAT_FLAG, &mute), "MPV mute");
-          audio_commands_applied.fetch_add(1);
         }
+        if (set_audio_track || set_audio_gain)
+          audio_commands_applied.fetch_add(1);
         if (set_sync) {
           double sub_seconds = subtitle_ms / 1000.0, audio_seconds = audio_ms / 1000.0;
           checked(mpv_set_property(core, "sub-delay", MPV_FORMAT_DOUBLE, &sub_seconds),
@@ -2151,7 +2157,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_vrpassthroughplayer_plugin_MpvSou
 extern "C" JNIEXPORT jboolean JNICALL Java_org_vrpassthroughplayer_plugin_MpvSourceNative_setAudio(
     JNIEnv *env, jclass, jlong handle, jint track, jdouble volume, jboolean muted) {
   try {
-    if (track < -1 || !std::isfinite(volume) || volume < 0 || volume > 100)
+    if (track < -1 || !immivio::audio_volume_supported(volume))
       return JNI_FALSE;
     auto source = find(handle);
     std::lock_guard<std::mutex> lock(source->commands_mutex);
@@ -2159,10 +2165,13 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_vrpassthroughplayer_plugin_MpvSou
         (track > 0 && std::find(source->audio_track_ids.begin(), source->audio_track_ids.end(),
                                 track) == source->audio_track_ids.end()))
       return JNI_FALSE;
-    source->desired_audio_id = track;
+    if (track != source->desired_audio_id) {
+      source->desired_audio_id = track;
+      source->audio_track_dirty = true;
+    }
     source->desired_volume = volume;
     source->desired_mute = muted == JNI_TRUE;
-    source->audio_dirty = true;
+    source->audio_gain_dirty = true;
     source->wake.notify_one();
     return JNI_TRUE;
   } catch (const std::exception &failure) {

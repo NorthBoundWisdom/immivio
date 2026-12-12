@@ -49,8 +49,11 @@ func _run() -> void:
 		"Migration persists removal and clears generated-depth locks"
 	)
 	check(
-		not main._menu_state().has("volume") and not main._menu_state().has("muted"),
-		"Legacy application volume and mute cannot affect system-volume playback"
+		(
+			is_equal_approx(float(main._menu_state().get("volume", -1.0)), 37.0)
+			and main._menu_state().get("muted", false) == true
+		),
+		"Saved in-app volume and mute preferences are restored on startup"
 	)
 	main.test_setting_changed("alpha_fps", 40)
 	main._on_playback_adjustment("alpha_fps", 10)

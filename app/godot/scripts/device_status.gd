@@ -10,8 +10,8 @@ const HEIGHT := Menu.FOOTER_DIAMETER
 const ICON := 0.05
 const FONT_SIZE := 19
 const LOW := 20
-const LOW_COLOR := Color(1.0, 0.42, 0.38)
-const POWER_COLOR := Color(1.0, 0.76, 0.36)
+const LOW_COLOR := Color(0.98, 0.42, 0.42)
+const POWER_COLOR := Color(1.0, 0.75, 0.44)
 const POLL_MS := 1000
 
 ## -> {"level": 0..100 or -1, "charging", "plugged", "clock24"}; tests inject one, otherwise the QuestPlayer singleton.
@@ -40,6 +40,10 @@ func _ready() -> void:
 	_pill = _quad(Vector2(0.2, HEIGHT), Vector3.ZERO, Menu.TILE, 11)
 	_pill.set_meta("xr_ui_panel", true)
 	_pill.material_override.set_shader_parameter("corner_radius", HEIGHT * 0.5)
+	_pill.material_override.set_shader_parameter("border_width", 0.0018)
+	_pill.material_override.set_shader_parameter("border_color", Menu.PANEL_EDGE)
+	_pill.material_override.set_shader_parameter("sheen", 0.04)
+	_pill.material_override.set_shader_parameter("rim_light", 0.12)
 	_battery = _icon("battery", Menu.TEXT)
 	# Inside of the battery outline (icon units 8.5..15.5 x 5.5..20.5 of 24), filled from the bottom.
 	_fill = _quad(Vector2(ICON * 7.0 / 24, ICON * 15.0 / 24), Vector3.ZERO, Color.WHITE, 12)
@@ -52,6 +56,7 @@ func _ready() -> void:
 	_label.no_depth_test = false
 	_label.render_priority = 12
 	_label.outline_size = 0
+	_label.modulate = Menu.TEXT
 	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	add_child(_label)
 	refresh(true)

@@ -225,7 +225,7 @@ func _run() -> void:
 	menu.refresh()
 	menu.curve_radius = 1.4
 	host.menu_compositor.test_step(0)
-	var flat := menu.to_global(Vector3(Menu.BAR_SEEK * .3, Menu.BAR_SEEK_Y, 0))
+	var flat := menu.to_global(Vector3(Menu.BAR_SEEK_X + Menu.BAR_SEEK * .3, Menu.BAR_SEEK_Y, 0))
 	var ray := bent_ray(host, flat)
 	check(menu.press_pointer("left_hand", ray[0], ray[1], true), "Curved timeline starts a seek")
 	var at_press: int = menu._seek_preview

@@ -3,15 +3,17 @@ shader_type spatial;
 // ordering.
 render_mode unshaded, cull_disabled, depth_draw_never, blend_mix;
 
-uniform vec4 surface_color : source_color = vec4(0.07, 0.08, 0.10, 0.97);
+uniform vec4 surface_color : source_color = vec4(0.043, 0.055, 0.075, 0.96);
 uniform vec2 surface_size = vec2(1.0);
 uniform float corner_radius = 0.02;
 uniform float border_width = 0.0;
-uniform vec4 border_color : source_color = vec4(0.36, 0.44, 0.53, 0.8);
-// Soft top-to-bottom lift: the top edge is [sheen] lighter than the base colour.
+uniform vec4 border_color : source_color = vec4(0.88, 0.94, 1.0, 0.085);
+// Soft studio curvature: lifts upper surface and subtly deepens the lower edge.
 uniform float sheen = 0.0;
-// A thin light catch along the upper rim, fading towards the sides (glass edge).
+// Directional glass bevel along the upper edge and top corners.
 uniform float rim_light = 0.0;
+// Soft top-center ambient accent wash, strictly masked inside the SDF fill.
+uniform vec4 glow_color : source_color = vec4(0.0);
 // Optional picture (thumbnails, covers) clipped to the same rounded shape.
 uniform bool use_texture = false;
 uniform sampler2D surface_texture : source_color, filter_linear_mipmap, repeat_disable;
@@ -40,14 +42,30 @@ void fragment() {
     picture_alpha = picture.a;
   }
   float height = clamp(surface_position.y / max(surface_size.y, 0.0001) + 0.5, 0.0, 1.0);
-  base += vec3(sheen) * height * height;
+  float nx = clamp(abs(surface_position.x) / max(surface_size.x * 0.5, 0.0001), 0.0, 1.0);
+  if (!use_texture) {
+    if (sheen > 0.0) {
+      float lift = pow(height, 1.65) * (0.72 + 0.28 * (1.0 - nx * nx));
+      float shade = (1.0 - height) * (1.0 - height);
+      base = max(base + vec3(sheen) * (lift - 0.22 * shade), vec3(0.0));
+    }
+    if (glow_color.a > 0.0) {
+      vec2 top_delta = vec2(nx * 0.85, (1.0 - height) * 1.45);
+      float aura = exp(-dot(top_delta, top_delta) * 2.2);
+      base += glow_color.rgb * (aura * glow_color.a);
+    }
+  }
+  float upper = smoothstep(0.18, 0.92, height);
   if (rim_light > 0.0) {
-    float band = 1.0 - smoothstep(0.0, 0.006, -distance);
-    float upper = smoothstep(0.15, 0.85, height);
-    base = mix(base, vec3(1.0), band * upper * rim_light);
+    float band = 1.0 - smoothstep(0.0, 0.0048, -distance);
+    float crown = 0.72 + 0.28 * (1.0 - nx);
+    base = mix(base, vec3(0.92, 0.98, 1.0), band * upper * crown * rim_light);
   }
   float rim = smoothstep(-border_width - edge, -border_width + edge, distance);
   float border = border_width > 0.0 ? rim * border_color.a : 0.0;
-  ALBEDO = mix(base, border_color.rgb, border);
+  vec3 edge_rgb = rim_light > 0.0
+                      ? mix(border_color.rgb, vec3(0.92, 0.99, 0.98), upper * rim_light * 0.65)
+                      : border_color.rgb;
+  ALBEDO = mix(base, edge_rgb, border);
   ALPHA = surface_color.a * picture_alpha * (1.0 - smoothstep(-edge, edge, distance));
 }

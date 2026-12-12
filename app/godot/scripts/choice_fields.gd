@@ -109,17 +109,55 @@ func field(
 	var options: Array = row.choices
 	var key: String = row.key
 	if options.size() <= 2 or row.get("compact", false):
-		var cell := (width - 0.014 * (options.size() - 1)) / options.size()
+		var tray_inset := 0.005
+		var gap := 0.006
+		var tray_pos := Vector3(centre.x, centre.y, 0.001 if parent != null else 0.002)
+		var tray: MeshInstance3D = menu._quad(Vector2(width, height), tray_pos, menu.WELL, 12)
+		tray.material_override.set_shader_parameter("corner_radius", 0.018)
+		tray.material_override.set_shader_parameter("border_width", 0.0014)
+		tray.material_override.set_shader_parameter("border_color", menu.OUTLINE)
+		tray.material_override.set_shader_parameter("sheen", 0.0)
+		tray.material_override.set_shader_parameter("rim_light", 0.0)
+		if parent != null:
+			parent.add_child(tray)
+		else:
+			menu.add_child(tray)
+			menu._decorations.append(tray)
+		var seg_height := height - 2.0 * tray_inset
+		var cell := (width - 2.0 * tray_inset - gap * (options.size() - 1)) / options.size()
 		for index in options.size():
 			var option: Dictionary = options[index]
+			var is_selected := same(row.value, option.value)
 			var target := _button(
 				{"kind": "choose", "key": key, "value": option.value},
 				menu.I18n.t(option.label),
-				Vector2(centre.x - width / 2 + cell / 2 + index * (cell + 0.014), centre.y),
-				Vector2(cell, height),
+				Vector2(
+					centre.x - width / 2.0 + tray_inset + cell / 2.0 + index * (cell + gap),
+					centre.y
+				),
+				Vector2(cell, seg_height),
 				parent,
-				same(row.value, option.value)
+				is_selected
 			)
+			var button: Dictionary = menu._buttons.back()
+			var rect_center: Vector2 = button.rect.get_center()
+			button.rect = Rect2(
+				rect_center - Vector2(cell, seg_height) * 0.5, Vector2(cell, seg_height)
+			)
+			button.node.mesh.size.y = seg_height
+			button.node.material_override.set_shader_parameter(
+				"surface_size", button.node.mesh.size
+			)
+			button.node.material_override.set_shader_parameter("corner_radius", 0.014)
+			if parent == null:
+				button.node.position.z = 0.003
+			if not is_selected:
+				button.base_color = Color(menu.TILE, 0.35)
+				button.node.material_override.set_shader_parameter(
+					"surface_color", button.base_color
+				)
+				button.foreground = Color(menu.TEXT, 0.84)
+				(button.node.get_child(0) as Label3D).modulate = button.foreground
 			menu._tips[target] = menu.I18n.t(str(option.get("hint", row.get("hint", ""))))
 	else:
 		var label := ""
@@ -138,6 +176,7 @@ func field(
 		)
 		var button: Dictionary = menu._buttons.back()
 		button["open_choice"] = opened == key
+		button.node.material_override.set_shader_parameter("corner_radius", 0.016)
 		var text: Label3D = button.node.get_child(0)
 		text.font_size = OPTION_FONT_SIZE
 		text.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -187,25 +226,36 @@ func _slider(parent: Node3D, row: Dictionary, centre: Vector2, width: float, hei
 	var left := -field_width / 2 + 0.015
 	var y := -0.008 if row.get("midpoint", false) else 0.0
 	var rail: MeshInstance3D = menu._quad(
-		Vector2(rail_width, 0.008), Vector3(left + rail_width / 2, y, 0.004), menu.TRACK, 14
+		Vector2(rail_width, 0.009), Vector3(left + rail_width / 2, y, 0.004), menu.TRACK, 14
 	)
+	rail.material_override.set_shader_parameter("corner_radius", 0.0045)
 	node.add_child(rail)
 	var fill: MeshInstance3D = menu._quad(
-		Vector2(rail_width, 0.008), rail.position, menu.ACCENT, 15
+		Vector2(rail_width, 0.009), rail.position, menu.ACCENT, 15
 	)
+	fill.material_override.set_shader_parameter("corner_radius", 0.0045)
 	node.add_child(fill)
 	if row.get("midpoint", false):
 		var tick: MeshInstance3D = menu._quad(
-			Vector2(0.003, 0.023), Vector3(left + rail_width / 2, y, 0.005), Color.WHITE, 16
+			Vector2(0.003, 0.022),
+			Vector3(left + rail_width / 2, y, 0.005),
+			Color(menu.TEXT, 0.55),
+			16
 		)
+		tick.material_override.set_shader_parameter("corner_radius", 0.0015)
 		node.add_child(tick)
 		var middle: Label3D = menu._label(
 			menu.I18n.t("Middle"), Vector3(left + rail_width / 2, 0.023, 0.006), 12, node
 		)
+		middle.modulate = menu.MUTED
 		middle.render_priority = 16
 	var knob: MeshInstance3D = menu._quad(
-		Vector2(0.024, 0.024), Vector3(left, y, 0.006), Color.WHITE, 17
+		Vector2(0.024, 0.024), Vector3(left, y, 0.006), Color(0.97, 0.99, 0.98), 17
 	)
+	knob.material_override.set_shader_parameter("corner_radius", 0.012)
+	knob.material_override.set_shader_parameter("border_width", 0.0024)
+	knob.material_override.set_shader_parameter("border_color", menu.ACCENT)
+	knob.material_override.set_shader_parameter("rim_light", 0.12)
 	node.add_child(knob)
 	var label: Label3D = node.get_child(0)
 	label.position = Vector3(field_width / 2 - 0.005, 0, 0.006)
@@ -237,6 +287,7 @@ func _slider(parent: Node3D, row: Dictionary, centre: Vector2, width: float, hei
 		reset_button.node.material_override.set_shader_parameter(
 			"surface_color", reset_button.base_color
 		)
+		reset_button.node.material_override.set_shader_parameter("corner_radius", height * 0.5)
 		menu._icon("refresh", Vector3(0, 0, 0.006), 0.032, menu.MUTED, reset_button.node)
 		menu._tips[reset_target] = menu.I18n.t("Reset")
 		sliders[target]["reset"] = reset_button
@@ -377,6 +428,7 @@ func finish() -> void:
 		var node: MeshInstance3D = menu._buttons.back().node
 		node.position.z = 0.036
 		node.material_override.render_priority = 31
+		node.material_override.set_shader_parameter("corner_radius", 0.015)
 		var label: Label3D = node.get_child(0)
 		var full_text: String = menu.I18n.t(option.label)
 		label.render_priority = 32
@@ -385,7 +437,7 @@ func finish() -> void:
 		label.position.x = -(width - 2 * POPUP_PADDING) / 2 + 0.022
 		label.text = menu._fit_title(full_text, "", width - 0.10, OPTION_FONT_SIZE)
 		if same(popup.value, option.value):
-			label.modulate = menu.ACCENT
+			label.modulate = menu.ACCENT_HOVER
 			var mark: MeshInstance3D = menu._icon(
 				"check", Vector3(width / 2 - 0.045, 0, 0.006), 0.028, menu.ACCENT, node
 			)
