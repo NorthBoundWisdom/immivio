@@ -151,6 +151,7 @@
       <div class="wrap doc">
         <nav class="toc" aria-label="On this page">
           <p>On this page</p>
+          <a href="#v1-0-8">v1.0.8</a>
           <a href="#v1-0-7">v1.0.7</a>
           <a href="#v1-0-6">v1.0.6</a>
           <a href="#v1-0-5">v1.0.5</a>
@@ -165,6 +166,16 @@
           ><a href="#v0-9-0">v0.9.0</a><a href="#channels">Builds and channels</a>
         </nav>
         <article class="prose">
+          <section id="v1-0-8" class="release">
+            <div class="release-head">
+              <h2>v1.0.8</h2>
+              <time datetime="2026-12-12">December 12, 2026</time>
+            </div>
+            <ul>
+              <li>Declared <code>com.oculus.intent.category.VR</code> on immersive launcher filters for PICO and non-PICO VR builds (such as OpenXR) so sideloaded builds appear directly in standalone VR headset app libraries instead of Unknown Sources.</li>
+              <li>Switched PICO builds to PICO's native <code>XR_ENV_BLEND_MODE_ALPHA_BLEND</code> passthrough path by disabling Meta's <code>XR_FB_passthrough</code> override, and fixed compositor video-backdrop visibility not updating immediately when toggling passthrough during playback.</li>
+            </ul>
+          </section>
           <section id="v1-0-7" class="release">
             <div class="release-head">
               <h2>v1.0.7</h2>
