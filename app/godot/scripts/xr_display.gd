@@ -205,8 +205,8 @@ func _apply_requested_mode() -> bool:
 			)
 			status_changed.emit()
 			return false
-	_set_background(requested_passthrough)
 	applied_passthrough = requested_passthrough
+	_set_background(requested_passthrough)
 	error_code = ""
 	DiagnosticLog.record(
 		"display_mode_applied", {"passthrough": applied_passthrough, "session": session_state}
