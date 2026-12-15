@@ -33,7 +33,7 @@ Immivio is a free, open-source VR video player for PICO and Meta Quest. Play fla
 
 </details>
 
-*Captured from Immivio 1.0.2 on an Android 16 ARM64 emulator ([capture.json](website/assets/screenshots/capture.json)).*
+*Captured from Immivio 1.0.9 on an Android 16 ARM64 emulator ([capture.json](website/assets/screenshots/capture.json)).*
 
 ## Highlights
 
