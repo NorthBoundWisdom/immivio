@@ -35,3 +35,37 @@ add_test(
 add_test(NAME subtitle_selection COMMAND subtitle_selection_test)
 
 add_test(NAME upstream_playback COMMAND upstream_playback_test)
+
+foreach(
+  policy IN
+  ITEMS audio_layout_state
+        audio_output_policy
+        decoder_memory
+        display_order
+        frame_geometry
+        frame_gpu_timing
+        hls_loopback
+        late_frames
+        network_read_policy
+        playback_failure
+        stereo_peak
+        video_output_policy
+        whisper_audio)
+  if(policy MATCHES "^(display_order|hls_loopback|stereo_peak)$")
+    add_executable(${policy}_test ${policy}_test.c)
+  else()
+    add_executable(${policy}_test ${policy}_test.cpp)
+  endif()
+  target_link_libraries(${policy}_test PRIVATE Immivio::MpvHeaders)
+  if(MSVC)
+    target_compile_options(${policy}_test PRIVATE /W4 /WX /UNDEBUG)
+  else()
+    target_compile_options(${policy}_test PRIVATE -Wall -Wextra -Werror
+                                                  -UNDEBUG)
+  endif()
+  add_test(NAME ${policy} COMMAND ${policy}_test)
+endforeach()
+
+if(UNIX AND NOT APPLE)
+  target_link_libraries(stereo_peak_test PRIVATE m)
+endif()

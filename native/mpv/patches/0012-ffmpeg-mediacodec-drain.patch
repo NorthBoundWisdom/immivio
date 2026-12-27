@@ -1,0 +1,105 @@
+--- a/libavcodec/mediacodecdec.c
++++ b/libavcodec/mediacodecdec.c
+@@ -67,6 +67,8 @@
+     int quest_av1_id_bits, quest_av1_screen, quest_av1_integer_mv; // the latter two: 2 = per frame
+     int hevc_max_tid;
+     int stalled;
++    int quest_output_seen;
++    int quest_fed;
+ } MediaCodecContext;
+ 
+ // header bits, most significant first; reads past the end are zero and leave
+@@ -709,6 +711,40 @@
+     return ret;
+ }
+ 
++static int quest_mediacodec_receive(AVCodecContext *avctx, MediaCodecContext *s,
++                                    AVFrame *frame, int wait)
++{
++    int ret = ff_mediacodec_dec_receive(avctx, s->ctx, frame, wait);
++    if (ret >= 0)
++        s->quest_output_seen = 1;
++    return ret;
++}
++
++// after the end of stream is queued there is no more input to send, so EAGAIN
++// (the output format, an empty buffer, one second without output) must not reach the caller: it
++// would wait for a packet that never comes.
++static int quest_mediacodec_drain(AVCodecContext *avctx, MediaCodecContext *s, AVFrame *frame)
++{
++    const int64_t start = av_gettime_relative();
++    int ret;
++
++    do {
++        ret = quest_mediacodec_receive(avctx, s, frame, true);
++        if (ret != AVERROR(EAGAIN))
++            return ret;
++    } while (av_gettime_relative() - start < INT64_C(3000000));
++
++    if (!s->quest_output_seen) {
++        av_log(avctx, AV_LOG_ERROR, "MediaCodec returned no frame for %" PRId64 " ms after the end "
++               "of stream; giving up on this decoder\n", (av_gettime_relative() - start) / 1000);
++        s->stalled = 1;
++        return AVERROR_EXTERNAL;
++    }
++    av_log(avctx, AV_LOG_WARNING, "MediaCodec did not finish draining within %" PRId64 " ms; "
++           "ending the stream here\n", (av_gettime_relative() - start) / 1000);
++    return AVERROR_EOF;
++}
++
+ static int mediacodec_receive_frame(AVCodecContext *avctx, AVFrame *frame)
+ {
+     MediaCodecContext *s = avctx->priv_data;
+@@ -727,8 +762,11 @@
+         }
+     }
+ 
++    if (s->ctx->draining)
++        return quest_mediacodec_drain(avctx, s, frame);
++
+     /* poll for new frame */
+-    ret = ff_mediacodec_dec_receive(avctx, s->ctx, frame, false);
++    ret = quest_mediacodec_receive(avctx, s, frame, false);
+     if (ret != AVERROR(EAGAIN))
+         return ret;
+ 
+@@ -739,7 +777,7 @@
+             index = ff_AMediaCodec_dequeueInputBuffer(s->ctx->codec, 0);
+             if (index < 0) {
+                 /* no space, block for an output frame to appear */
+-                ret = ff_mediacodec_dec_receive(avctx, s->ctx, frame, true);
++                ret = quest_mediacodec_receive(avctx, s, frame, true);
+                 /* Try again if both input port and output port return EAGAIN.
+                  * If no data is consumed and no frame in output, it can make
+                  * both avcodec_send_packet() and avcodec_receive_frame()
+@@ -768,6 +806,7 @@
+         if (s->buffered_pkt.size > 0) {
+             ret = ff_mediacodec_dec_send(avctx, s->ctx, &s->buffered_pkt, false);
+             if (ret >= 0) {
++                s->quest_fed = 1;
+                 s->buffered_pkt.size -= ret;
+                 s->buffered_pkt.data += ret;
+                 if (s->buffered_pkt.size <= 0) {
+@@ -800,9 +840,10 @@
+             ret = ff_mediacodec_dec_send(avctx, s->ctx, &null_pkt, true);
+             if (ret < 0)
+                 return ret;
+-            return ff_mediacodec_dec_receive(avctx, s->ctx, frame, true);
++            s->quest_fed = 1;
++            return quest_mediacodec_drain(avctx, s, frame);
+         } else if (ret == AVERROR(EAGAIN) && s->ctx->current_input_buffer < 0) {
+-            return ff_mediacodec_dec_receive(avctx, s->ctx, frame, true);
++            return quest_mediacodec_receive(avctx, s, frame, true);
+         } else if (ret < 0) {
+             return ret;
+         }
+@@ -817,6 +858,9 @@
+ 
+     av_packet_unref(&s->buffered_pkt);
+ 
++    if (!s->quest_fed)
++        return;
++    s->quest_fed = 0;
+     ff_mediacodec_dec_flush(avctx, s->ctx);
+ }
+ 

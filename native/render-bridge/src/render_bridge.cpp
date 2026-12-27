@@ -1,12 +1,76 @@
 #include "render_bridge.hpp"
 #include "frozen_frame.hpp"
 #include <limits>
+#include <cstring>
+#include "frame_gpu_timing.h"
 #include <memory>
 #include <mutex>
 #include <unordered_map>
 
 using namespace immivio::render;
 namespace {
+struct FrameTimerApi {
+  PFNGLGENQUERIESEXTPROC gen = nullptr;
+  PFNGLDELETEQUERIESEXTPROC remove = nullptr;
+  PFNGLQUERYCOUNTEREXTPROC counter = nullptr;
+  PFNGLGETQUERYOBJECTUIVEXTPROC get = nullptr;
+  PFNGLGETQUERYOBJECTUI64VEXTPROC get64 = nullptr;
+  void initialize() {
+    *this = {};
+    const auto *extensions = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
+    if (!extensions || !std::strstr(extensions, "GL_EXT_disjoint_timer_query"))
+      return;
+    auto query = reinterpret_cast<PFNGLGETQUERYIVEXTPROC>(eglGetProcAddress("glGetQueryivEXT"));
+    GLint bits = 0;
+    if (query)
+      query(GL_TIMESTAMP_EXT, GL_QUERY_COUNTER_BITS_EXT, &bits);
+    if (bits <= 0)
+      return;
+    gen = reinterpret_cast<PFNGLGENQUERIESEXTPROC>(eglGetProcAddress("glGenQueriesEXT"));
+    remove = reinterpret_cast<PFNGLDELETEQUERIESEXTPROC>(eglGetProcAddress("glDeleteQueriesEXT"));
+    counter = reinterpret_cast<PFNGLQUERYCOUNTEREXTPROC>(eglGetProcAddress("glQueryCounterEXT"));
+    get = reinterpret_cast<PFNGLGETQUERYOBJECTUIVEXTPROC>(
+        eglGetProcAddress("glGetQueryObjectuivEXT"));
+    get64 = reinterpret_cast<PFNGLGETQUERYOBJECTUI64VEXTPROC>(
+        eglGetProcAddress("glGetQueryObjectui64vEXT"));
+  }
+  bool available() const { return gen && remove && counter && get && get64; }
+  bool disjoint() const {
+    GLint value = 0;
+    glGetIntegerv(GL_GPU_DISJOINT_EXT, &value);
+    return value != 0;
+  }
+  unsigned create() const {
+    GLuint value = 0;
+    gen(1, &value);
+    return value;
+  }
+  void destroy(unsigned value) const { remove(1, &value); }
+  void stamp(unsigned value) const { counter(value, GL_TIMESTAMP_EXT); }
+  bool ready(unsigned value) const {
+    GLuint ready = 0;
+    get(value, GL_QUERY_RESULT_AVAILABLE_EXT, &ready);
+    return ready != 0;
+  }
+  uint64_t result(unsigned value) const {
+    GLuint64 value_ns = 0;
+    get64(value, GL_QUERY_RESULT_EXT, &value_ns);
+    return value_ns;
+  }
+};
+struct FrameTimer {
+  FrameTimerApi api;
+  FrameGpuTimingSession<FrameTimerApi> session;
+  double update(int action) {
+    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                         std::chrono::steady_clock::now().time_since_epoch())
+                         .count();
+    return session.update(api, action, reinterpret_cast<uintptr_t>(eglGetCurrentContext()),
+                          static_cast<uint64_t>(now));
+  }
+};
+thread_local FrameTimer background_frame_timer;
+
 std::mutex registry_mutex;
 std::unordered_map<jlong, std::unique_ptr<Bridge>> registry;
 std::unordered_map<jlong, std::unique_ptr<FrozenFrame>> frozen_frames;
@@ -69,10 +133,19 @@ Java_org_vrpassthroughplayer_plugin_RenderBridgeNative_freezePair(JNIEnv *env, j
       glUseProgram(prog);
       glBindTexture(target, source);
       glUniform1i(glGetUniformLocation(prog, "source"), 0);
+      if (target == GL_TEXTURE_EXTERNAL_OES)
+        glUniform2f(glGetUniformLocation(prog, "uv_scale"), slot.scale_x, slot.scale_y);
       glDrawArrays(GL_TRIANGLES, 0, 3);
       check_gl("Freeze frame GPU copy");
     };
-    copy(slot.source(), GL_TEXTURE_2D, frozen->color, width, b.height, b.copy_2d);
+    if (slot.decoder_texture) {
+      if (!b.copy_oes)
+        b.copy_oes = program(copy_oes_fragment);
+      copy(slot.decoder_texture, GL_TEXTURE_EXTERNAL_OES, frozen->color, width, b.height,
+           b.copy_oes);
+    } else {
+      copy(slot.source(), GL_TEXTURE_2D, frozen->color, width, b.height, b.copy_2d);
+    }
     copy(slot.alpha, GL_TEXTURE_2D, frozen->alpha, b.mask_width * 2, b.mask_height, b.copy_2d);
     // A seek may flush MediaCodec on a different context/thread as soon as
     // this callback returns. Complete this one transition copy before it.
@@ -145,6 +218,58 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_vrpassthroughplayer_plugin_Render
   }
 }
 // EGLImage of a held decoder-buffer slot (0 for copied/borrowed RGBA colors).
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_vrpassthroughplayer_plugin_RenderBridgeNative_colorImage(JNIEnv *env, jclass, jlong id,
+                                                                  jlong token) {
+  try {
+    std::lock_guard<std::mutex> guard(registry_mutex);
+    auto &slot = find(id).find(token);
+    if (slot.phase != Phase::held)
+      throw std::runtime_error("Render bridge color not ready");
+    return static_cast<jlong>(reinterpret_cast<uintptr_t>(slot.decoder_image));
+  } catch (const std::exception &e) {
+    error(env, e.what());
+    return 0;
+  }
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_RenderBridgeNative_setSlotLimit(JNIEnv *env, jclass, jlong id,
+                                                                    jint limit) {
+  try {
+    std::lock_guard<std::mutex> guard(registry_mutex);
+    auto &bridge = find(id);
+    if (limit < 2 || limit > static_cast<jint>(bridge.slots.size()))
+      return JNI_FALSE;
+    bridge.slot_limit = static_cast<size_t>(limit);
+    return JNI_TRUE;
+  } catch (const std::exception &e) {
+    error(env, e.what());
+    return JNI_FALSE;
+  }
+}
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_vrpassthroughplayer_plugin_RenderBridgeNative_captureOpaqueBuffer(JNIEnv *env, jclass,
+                                                                           jlong id, jlong buffer,
+                                                                           jint buffer_width,
+                                                                           jint buffer_height) {
+  try {
+    std::lock_guard<std::mutex> guard(registry_mutex);
+    if (token_sequence == std::numeric_limits<jlong>::max())
+      throw std::runtime_error("Render bridge lease space exhausted");
+    return find(id).capture_buffer(
+        reinterpret_cast<AHardwareBuffer *>(static_cast<uintptr_t>(buffer)), buffer_width,
+        buffer_height, ++token_sequence);
+  } catch (const std::exception &e) {
+    error(env, e.what());
+    return 0;
+  }
+}
+extern "C" JNIEXPORT jdouble JNICALL
+Java_org_vrpassthroughplayer_plugin_RenderBridgeNative_backgroundGpuTiming(JNIEnv *, jclass,
+                                                                           jint action) {
+  return background_frame_timer.update(action);
+}
+
 // Borrowed color: captures keep the producer texture (no full-resolution copy).
 // The caller must hold the producer lease until retired() reports the slot
 // free.
@@ -196,8 +321,11 @@ Java_org_vrpassthroughplayer_plugin_RenderBridgeNative_stats(JNIEnv *env, jclass
     auto &b = find(id);
     std::array<int, 4> phases{};
     uint64_t color_textures = 0;
-    for (const auto &s : b.slots) {
-      phases[static_cast<size_t>(s.phase)]++;
+    for (size_t i = 0; i < b.slots.size(); ++i) {
+      const auto &s = b.slots[i];
+      // A reduced limit leaves outstanding leases beyond it valid.
+      if (i < b.slot_limit || s.phase != Phase::free)
+        phases[static_cast<size_t>(s.phase)]++;
       color_textures += s.color != 0;
     }
     auto json =
@@ -215,8 +343,11 @@ Java_org_vrpassthroughplayer_plugin_RenderBridgeNative_stats(JNIEnv *env, jclass
         ",\"color_texture_count\":" + std::to_string(color_textures) +
         ",\"color_texture_bytes\":" + std::to_string(color_textures * b.width * b.height * 4) +
         ",\"opaque_initial_uploads\":" + std::to_string(b.opaque_uploads) +
-        ",\"input_stages\":0,\"zero_copy\":false,\"zero_copy_commits\":0,"
-        "\"decoder_captures\":0,\"warp_frames\":0,\"warp_maps\":0" +
+        ",\"slot_limit\":" + std::to_string(b.slot_limit) +
+        ",\"input_stages\":0,\"zero_copy\":" + (b.decoder_captures ? "true" : "false") +
+        ",\"zero_copy_commits\":" + std::to_string(b.decoder_captures) +
+        ",\"decoder_captures\":" + std::to_string(b.decoder_captures) +
+        ",\"warp_frames\":0,\"warp_maps\":0" +
         ",\"copy_pending_polls\":" + std::to_string(b.copy_pending_polls) +
         ",\"retire_pending_polls\":" + std::to_string(b.retire_pending_polls) +
         ",\"slot_exhaustions\":" + std::to_string(b.slot_exhaustions) +

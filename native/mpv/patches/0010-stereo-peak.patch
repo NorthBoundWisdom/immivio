@@ -1,0 +1,140 @@
+--- a/filters/f_swresample.c
++++ b/filters/f_swresample.c
+@@ -33,6 +33,7 @@
+ #include "options/m_option.h"
+ 
+ #include "f_swresample.h"
++#include "quest_stereo_peak.h"
+ #include "filter_internal.h"
+ 
+ struct priv {
+@@ -44,6 +45,8 @@
+     struct mp_aframe *pre_out_fmt; // format before final conversion
+     struct SwrContext *avrctx_out; // for output channel reordering
+     struct mp_resample_opts *opts; // opts requested by the user
++    struct quest_peak *peak;
++    double last_speed;
+     int reorder_out[MP_NUM_CHANNELS];
+     struct mp_aframe_pool *reorder_buffer;
+     struct mp_aframe_pool *out_pool;
+@@ -73,6 +76,7 @@
+         {"audio-resample-linear", OPT_BOOL(linear)},
+         {"audio-resample-cutoff", OPT_DOUBLE(cutoff), M_RANGE(0, 1)},
+         {"audio-normalize-downmix", OPT_BOOL(normalize)},
++        {"immivio-stereo-peak", OPT_BOOL(stereo_peak)},
+         {"audio-resample-max-output-size", OPT_DOUBLE(max_output_frame_size)},
+         {"audio-swresample-o", OPT_KEYVALUELIST(avopts)},
+         {0}
+@@ -85,7 +89,10 @@
+ static double get_delay(struct priv *p)
+ {
+     int64_t base = p->in_rate * (int64_t)p->out_rate;
+-    return swr_get_delay(p->avrctx, base) / (double)base;
++    double delay = swr_get_delay(p->avrctx, base) / (double)base;
++    if (p->peak)
++        delay += p->peak->queued / (double)p->out_rate;
++    return delay;
+ }
+ static int get_out_samples(struct priv *p, int in_samples)
+ {
+@@ -94,6 +101,7 @@
+ 
+ static void close_lavrr(struct priv *p)
+ {
++    TA_FREEP(&p->peak);
+     swr_free(&p->avrctx);
+     swr_free(&p->avrctx_out);
+ 
+@@ -196,6 +204,19 @@
+             goto error;
+     }
+     mp_chmap_get_reorder(p->reorder_out, &out_lavc, &map_out);
++
++    // Protect only actual downmixes. Request float *before* the first
++    // swr_convert can quantize an overloaded sum to the AO integer format.
++    // The existing second converter then packs the requested output.
++    if (p->opts->stereo_peak && map_in.num > 2 && mp_chmap_is_stereo(&map_out)) {
++        p->peak = talloc_zero_size(p, quest_peak_size(p->out_rate));
++        MP_HANDLE_OOM(p->peak);
++        quest_peak_reset(p->peak, p->out_rate);
++        out_samplefmtp = AV_SAMPLE_FMT_FLT;
++        p->last_speed = 1;
++        MP_VERBOSE(p, "Immivio stereo peak protection: %d Hz, %d frames\n",
++                   p->out_rate, p->peak->block * QP_DELAY);
++    }
+ 
+     p->pre_out_fmt = mp_aframe_create();
+     mp_aframe_set_rate(p->pre_out_fmt, p->out_rate);
+@@ -257,6 +278,8 @@
+ {
+     struct priv *p = f->priv;
+ 
++    if (p->peak)
++        quest_peak_reset(p->peak, p->out_rate);
+     p->current_pts = MP_NOPTS_VALUE;
+     TA_FREEP(&p->input);
+ 
+@@ -339,6 +362,13 @@
+     consume_in = MPMIN(consume_in, max_in);
+ 
+     int samples = get_out_samples(p, consume_in);
++    if (samples < 0)
++        goto error;
++    if (!in && p->peak) {
++        if (samples > INT_MAX - p->peak->queued)
++            goto error;
++        samples += p->peak->queued;
++    }
+     out = mp_aframe_create();
+     mp_aframe_config_copy(out, p->pool_fmt);
+     if (mp_aframe_pool_allocate(p->out_pool, out, samples) < 0)
+@@ -349,7 +379,8 @@
+         out_samples = resample_frame(p->avrctx, out, in, consume_in);
+         if (out_samples < 0 || out_samples > samples)
+             goto error;
+-        mp_aframe_set_size(out, out_samples);
++        if (!p->peak)
++            mp_aframe_set_size(out, out_samples);
+     }
+ 
+     struct mp_chmap out_chmap;
+@@ -358,7 +389,15 @@
+     if (!reorder_planes(out, p->reorder_out, &out_chmap))
+         goto error;
+ 
+-    if (!mp_aframe_config_equals(out, p->pre_out_fmt)) {
++    if (p->peak && samples) {
++        uint8_t **data = mp_aframe_get_data_rw(out);
++        if (!data || !data[0])
++            goto error;
++        out_samples = quest_peak_process(p->peak, (float *)data[0], out_samples, !in);
++        mp_aframe_set_size(out, out_samples);
++    }
++
++    if (out_samples && !mp_aframe_config_equals(out, p->pre_out_fmt)) {
+         struct mp_aframe *new = mp_aframe_create();
+         mp_aframe_config_copy(new, p->pre_out_fmt);
+         if (mp_aframe_pool_allocate(p->reorder_buffer, new, out_samples) < 0) {
+@@ -376,8 +415,12 @@
+ 
+     if (in) {
+         mp_aframe_copy_attributes(out, in);
++        if (p->peak)
++            p->last_speed = mp_aframe_get_speed(in);
+         p->current_pts = mp_aframe_end_pts(in);
+         mp_aframe_skip_samples(in, consume_in);
++    } else if (p->peak) {
++        mp_aframe_set_speed(out, p->last_speed);
+     }
+ 
+     if (out_samples) {
+--- a/filters/f_swresample.h
++++ b/filters/f_swresample.h
+@@ -22,6 +22,7 @@
+     bool linear;
+     double cutoff;
+     bool normalize;
++    bool stereo_peak;
+     int allow_passthrough;
+     double max_output_frame_size;
+     char **avopts;

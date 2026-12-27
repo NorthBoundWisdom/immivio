@@ -1547,6 +1547,8 @@ typedef struct mpv_event_end_file {
      * Since API version 1.108.
      */
     int playlist_insert_num_entries;
+    // Immivio: status from the final failed primary HTTP open, or zero.
+    int http_status;
 } mpv_event_end_file;
 
 typedef struct mpv_event_client_message {

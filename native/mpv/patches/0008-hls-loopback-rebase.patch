@@ -1,0 +1,74 @@
+--- a/demux/demux_lavf.c
++++ b/demux/demux_lavf.c
+@@ -53,6 +53,7 @@
+ 
+ #include "demux.h"
+ #include "dovi_split.h"
++#include "quest_hls_loopback.h"
+ #include "stheader.h"
+ #include "options/m_config.h"
+ #include "options/m_option.h"
+@@ -87,6 +88,7 @@
+     int rtsp_transport;
+     int linearize_ts;
+     bool propagate_opts;
++    bool quest_loopback_rebase;
+ };
+ 
+ const struct m_sub_options demux_lavf_conf = {
+@@ -117,6 +119,7 @@
+         {"demuxer-lavf-linearize-timestamps", OPT_CHOICE(linearize_ts,
+             {"no", 0}, {"auto", -1}, {"yes", 1})},
+         {"demuxer-lavf-propagate-opts", OPT_BOOL(propagate_opts)},
++        {"demuxer-lavf-loopback-rebase", OPT_BOOL(quest_loopback_rebase)},
+         {0}
+     },
+     .size = sizeof(struct demux_lavf_opts),
+@@ -132,6 +135,7 @@
+         .rtsp_transport = 2,
+         .linearize_ts = -1,
+         .propagate_opts = true,
++        .quest_loopback_rebase = true,
+     },
+     .change_flags = UPDATE_DEMUXER,
+ };
+@@ -271,6 +275,9 @@
+     int (*default_io_open)(struct AVFormatContext *s, AVIOContext **pb,
+                            const char *url, int flags, AVDictionary **options);
+     int (*default_io_close2)(struct AVFormatContext *s, AVIOContext *pb);
++
++    // Immivio: a playlist from another host referenced this device's loopback.
++    bool quest_loopback_seen;
+ } lavf_priv_t;
+ 
+ static void update_read_stats(struct demuxer *demuxer)
+@@ -974,6 +981,21 @@
+         }
+     }
+ 
++    // Immivio: a loopback reference in a playlist fetched from another host
++    // means that host's own address (quest_hls_loopback.h). The fixed log text
++    // is matched by the player and carries no address.
++    char *quest_rebased = NULL;
++    if (quest_hls_loopback_reference(s->url, url)) {
++        if (priv->opts->quest_loopback_rebase)
++            quest_rebased = quest_hls_loopback_rebase(s->url, url);
++        if (!priv->quest_loopback_seen)
++            MP_WARN(demuxer, "Immivio HLS loopback reference %s\n",
++                    quest_rebased ? "rebased to the playlist host" : "left on this device");
++        priv->quest_loopback_seen = true;
++        if (quest_rebased)
++            url = quest_rebased;
++    }
++
+     // Try the libcurl-based backend first, so nested connections use the same
+     // stack. Only ENOSYS (the URL not supported) falls back to Lavf IO.
+     void *curl_data = NULL;
+@@ -995,6 +1017,7 @@
+         };
+         MP_TARRAY_APPEND(priv, priv->nested, priv->num_nested, nest);
+     }
++    free(quest_rebased);
+     return r;
+ }
+ 

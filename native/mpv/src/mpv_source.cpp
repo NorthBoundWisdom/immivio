@@ -2,23 +2,37 @@
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
 #include <algorithm>
+#include <android/api-level.h>
+#include <android/hardware_buffer.h>
 #include <android/log.h>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <immivio/mpv/audio_layout_state.h>
+#include <immivio/mpv/audio_output_policy.h>
+#include <immivio/mpv/decoder_memory.h>
+#include <immivio/mpv/frame_geometry.h>
 #include <immivio/mpv/json_quote.h>
+#include <immivio/mpv/late_frames.h>
+#include <immivio/mpv/network_read_policy.h>
 #include <immivio/mpv/pgs_bitmap.h>
+#include <immivio/mpv/playback_failure.h>
 #include <immivio/mpv/source_limits.h>
-#include <immivio/mpv/subtitle_snapshot.h>
 #include <immivio/mpv/subtitle_selection.h>
+#include <immivio/mpv/subtitle_snapshot.h>
+#include <immivio/mpv/video_output_policy.h>
+#include <immivio/mpv/whisper_audio.h>
 #include <jni.h>
 #include <limits>
+#include <media/NdkImage.h>
 #include <memory>
 #include <mpv/client.h>
+#include <mpv/quest_frame.h>
 #include <mpv/render_gl.h>
 #include <mutex>
 #include <stdexcept>
@@ -55,7 +69,13 @@ std::string seconds_property(mpv_handle *core, const char *key) {
     return "";
   return std::to_string(value);
 }
-void set_decoder_rate(mpv_handle *core) {
+immivio::AbandonedHardware abandoned_hardware;
+struct MainVideoTrack {
+  int64_t width = 0, height = 0;
+  std::string codec;
+};
+MainVideoTrack set_decoder_rate(mpv_handle *core) {
+  MainVideoTrack main;
 
   int64_t count = 0;
   double fps = 0.0;
@@ -67,6 +87,11 @@ void set_decoder_rate(mpv_handle *core) {
       int art = 0;
       if (mpv_get_property(core, (prefix + "albumart").c_str(), MPV_FORMAT_FLAG, &art) >= 0 && art)
         continue;
+      int64_t w = 0, h = 0;
+      if (mpv_get_property(core, (prefix + "demux-w").c_str(), MPV_FORMAT_INT64, &w) >= 0 &&
+          mpv_get_property(core, (prefix + "demux-h").c_str(), MPV_FORMAT_INT64, &h) >= 0 &&
+          w > 0 && h > 0 && double(w) * h > double(main.width) * main.height)
+        main = {w, h, property(core, (prefix + "codec").c_str())};
       double rate = 0;
       if (mpv_get_property(core, (prefix + "demux-fps").c_str(), MPV_FORMAT_DOUBLE, &rate) >= 0 &&
           std::isfinite(rate) && rate > fps)
@@ -76,10 +101,12 @@ void set_decoder_rate(mpv_handle *core) {
 
   std::string options = "priority=0";
   if (fps >= 1 && fps <= 240)
-    options += ",operating_rate=" + std::to_string(static_cast<int>(std::ceil(fps - 0.01)));
+    options += ",operating_rate=" + std::to_string(static_cast<int>(std::ceil(fps - 0.01))) +
+               ",frame_rate=" + std::to_string(fps);
 
   checked(mpv_set_property_string(core, "file-local-options/vd-lavc-o", options.c_str()),
           "MediaCodec decoder hints");
+  return main;
 }
 
 std::string audio_position(mpv_handle *core) {
@@ -111,22 +138,9 @@ struct ActiveFlag {
   explicit ActiveFlag(std::atomic<bool> &value) : flag(value) { flag.store(true); }
   ~ActiveFlag() { flag.store(false); }
 };
-// Metadata for a completed public libmpv render transaction.
-// media_pts_us observes the playback clock; it is not a decoded-image
-// timestamp.
-enum RenderFlags : uint64_t {
-  FRAME_HAS_IMAGE = 1u << 0,
-  FRAME_CLOCK_VALID = 1u << 1,
-  FRAME_RENDER_VALID = 1u << 4,
-};
-struct RenderFrame {
-  uint64_t flags = 0, frame_id = 0, source_epoch = 0, render_sequence = 0;
-  int64_t media_pts_us = 0;
-  int32_t width = 0, height = 0;
-  int32_t crop_x0 = 0, crop_y0 = 0, crop_x1 = 0, crop_y1 = 0;
-  int32_t rotation_degrees = 0;
-};
-enum class Phase { free, rendering, ready, acquired, retiring };
+using RenderFrame = quest_mpv_source_frame;
+using Phase = immivio::SourceSlotPhase;
+using Companions = std::vector<std::pair<std::string, std::string>>;
 struct Slot {
   GLuint color = 0, fbo = 0;
   GLsync fence = nullptr;
@@ -136,6 +150,15 @@ struct Slot {
   int out_width = 0,
       out_height = 0; // color size; smaller than the source when output is capped
   RenderFrame ticket{};
+  AImage *image = nullptr;
+  AHardwareBuffer *buffer = nullptr;
+  int buffer_width = 0, buffer_height = 0;
+  void drop_image() {
+    if (image)
+      AImage_delete(image);
+    image = nullptr;
+    buffer = nullptr;
+  }
 };
 
 // MPV ordinary APIs belong exclusively to control_thread. Render APIs and all
@@ -183,6 +206,30 @@ struct Source final {
   const std::string path;
   const bool hardware, audio, exact_start;
   const int start_ms;
+  // Set before start. Existing create() callers use the original cache and audible output.
+  int network_cache_mib = 256;
+  std::string tls_ca_file;
+  bool silent = false;
+  const bool network = path.rfind("http://", 0) == 0 || path.rfind("https://", 0) == 0;
+  std::atomic<bool> software_fallback{false}, hardware_decoding{false}, color_conversion{true};
+  std::atomic<bool> direct{false}, interleave_suspect{false}, server_busy{false};
+  std::atomic<int64_t> reset_at_us{-1}, close_requested_us{-1};
+  std::atomic<unsigned> reset_drops{0};
+  std::atomic<const char *> close_stage{"open"};
+  std::atomic<uint64_t> decoder_exports{0}, superseded_images{0}, frame_steps{0};
+  immivio::audio::LayoutState audio_layouts;
+  immivio::LateFrames late_frames;
+  immivio::PlaybackFailure diagnosis;
+  int failure_http_status = 0, failure_code = 0;
+  // Control requests under commands_mutex.
+  bool desired_read_hold = false, read_hold_dirty = false;
+  bool companions_queued = false, pump_text = false, pending_forward = false;
+  Companions pending_audio_files, pending_caption_files;
+  int desired_secondary_ms = 0, pending_steps = 0, desired_file_step = 0;
+  bool desired_whisper = false, whisper_dirty = false;
+  uint64_t whisper_request = 0;
+  std::atomic<bool> stepping_active{false};
+
   const std::chrono::steady_clock::time_point created_at = std::chrono::steady_clock::now();
   std::atomic<int64_t> initialized_us{-1}, renderer_ready_us{-1}, load_submitted_us{-1},
       file_loaded_us{-1}, first_published_us{-1};
@@ -201,10 +248,7 @@ struct Source final {
   std::atomic<bool> core_eof{false};
   std::atomic<bool> seek_in_progress{false}, render_in_progress{false};
   std::atomic<uint64_t> dimensions{0}, last_epoch{0}, epoch_floor{0};
-  // Public libmpv exposes the playback clock, not an exact decoded-image PTS.
-  // Standard tickets identify immutable render transactions and never claim
-  // source PTS verification.
-  std::atomic<int64_t> playback_pts_us{0};
+  // Layer playback uses the client epoch. Eye-buffer tickets carry the VO epoch.
   std::atomic<uint64_t> playback_epoch{1};
   std::atomic<bool> playback_seeking{false};
   std::atomic<uint64_t> rendered{0}, skipped{0}, published{0}, acquired{0}, released{0};
@@ -348,11 +392,29 @@ struct Source final {
     void *symbol = reinterpret_cast<void *>(eglGetProcAddress(name));
     return symbol ? symbol : dlsym(library, name);
   }
-  void set_state(std::string value, std::string failure = "") {
+  void request_close() {
+    int64_t unset = -1;
+    close_requested_us.compare_exchange_strong(unset, startup_us());
+    closing.store(true);
+    wake.notify_all();
+  }
+  std::string close_wait() const {
+    const auto requested = close_requested_us.load();
+    return "{\"stage\":" + quote(close_stage.load()) + ",\"closing_ms\":" +
+           std::to_string(requested < 0 ? -1 : (startup_us() - requested) / 1000) +
+           ",\"layer\":" + (layer_surface ? "true" : "false") +
+           ",\"hardware\":" + (hardware ? "true" : "false") + "}";
+  }
+  void set_state(std::string value, std::string failure = "", immivio::PlaybackFailure cause = {},
+                 int code = 0, int http = 0) {
     std::lock_guard<std::mutex> lock(status_mutex);
     state = std::move(value);
-    if (!failure.empty())
+    if (!failure.empty()) {
       error = std::move(failure);
+      diagnosis = std::move(cause);
+      failure_code = code;
+      failure_http_status = http;
+    }
   }
   void clear_pgs() {
     if (pgs_image.width > 0) {
@@ -406,16 +468,31 @@ struct Source final {
       clear_pgs();
   }
 
-  void snapshot(mpv_handle *core) {
+  static void add_tracks(mpv_handle *core, const char *command, const Companions &tracks) {
+    for (const auto &[location, title] : tracks) {
+      const char *add[] = {command, location.c_str(), "auto", title.c_str(), nullptr};
+      const int result = mpv_command(core, add);
+      if (result < 0)
+        __android_log_print(ANDROID_LOG_WARN, "ImmivioMpvSource", "%s: %s", command,
+                            mpv_error_string(result));
+    }
+  }
+  void snapshot(mpv_handle *core, const immivio::WhisperAudio &file_audio,
+                bool pump_requested = false) {
 
     // All property reads happen before taking the status lock.
     const auto codec = property(core, "video-codec"), hwdec = property(core, "hwdec-current");
-    const auto position = property(core, "time-pos"), duration = property(core, "duration");
+    auto position = property(core, "time-pos");
+    const auto duration = property(core, "duration");
     if (!position.empty()) {
-      const double seconds = std::strtod(position.c_str(), nullptr);
-      if (std::isfinite(seconds) && seconds >= 0 && seconds < 2147483.647)
-        playback_pts_us.store(static_cast<int64_t>(seconds * 1000000));
+      const auto seconds = std::strtod(position.c_str(), nullptr);
+      if (immivio::shown_position(seconds) != seconds && std::isfinite(seconds))
+        position = "0";
     }
+    hardware_decoding.store(hwdec.rfind("mediacodec", 0) == 0);
+    if (layer_surface && dimensions.load() && hwdec == "no" && !codec.empty() &&
+        !software_fallback.exchange(true))
+      mpv_set_property_string(core, "pause", "yes");
     const auto seekable = property(core, "seekable"),
                partial = property(core, "partially-seekable");
     const auto file_size = property(core, "file-size");
@@ -430,6 +507,20 @@ struct Source final {
     const auto rate = property(core, "audio-params/samplerate"),
                channels = property(core, "audio-params/channel-count");
     const auto avsync = property(core, "avsync"), cache_pause = property(core, "paused-for-cache");
+    if (!layer_surface && hardware) {
+      double behind = 0;
+      if (paused != "no" || cache_pause == "yes" || !hardware_decoding.load() ||
+          mpv_get_property(core, "avsync", MPV_FORMAT_DOUBLE, &behind) < 0) {
+        late_frames.interrupted();
+      } else if (late_frames.observe(behind, startup_us())) {
+        checked(mpv_set_property_string(core, "framedrop",
+                                        late_frames.shown() ? "decoder" : "decoder+vo"),
+                "Late frame policy");
+      }
+    }
+    const int active = immivio::audio::Layout::number(aid);
+    const auto actual_layout = property(core, "audio-params/channels");
+    const auto *input = audio_layouts.track(active);
     const auto decoder_drops = property(core, "decoder-frame-drop-count");
     const auto vo_drops = property(core, "frame-drop-count");
     std::string tracks_json = "[";
@@ -455,11 +546,25 @@ struct Source final {
         if (type == "sub" && quest::text_subtitle_codec(node_text(track, "codec")))
           text_subtitle_ids.push_back(id->u.int64);
         const auto *external = member(track, "external");
+        std::string layout;
+        if (type == "audio") {
+          const auto *decoded = audio_layouts.track(static_cast<int>(id->u.int64));
+          const auto order = node_text(track, "immivio-order");
+          layout = ",\"layout\":" +
+                   quote(immivio::audio::input_layout(decoded,
+                                                      active == id->u.int64 ? actual_layout : "",
+                                                      order, node_text(track, "demux-channels"))) +
+                   ",\"layout_order\":" + quote(decoded ? decoded->order : order) +
+                   ",\"layout_status\":" + quote(decoded ? decoded->status : "") +
+                   ",\"input_roles\":" +
+                   quote(decoded ? decoded->roles : node_text(track, "immivio-layout")) +
+                   ",\"layout_error\":" + quote(decoded ? decoded->reason : "");
+        }
         list +=
             "{\"id\":" + std::to_string(id->u.int64) +
             ",\"title\":" + quote(node_text(track, "title")) +
             ",\"language\":" + quote(node_text(track, "lang")) +
-            ",\"codec\":" + quote(node_text(track, "codec")) +
+            ",\"codec\":" + quote(node_text(track, "codec")) + layout +
             (type == "sub" ? ",\"external_path\":" + quote(node_text(track, "external-filename"))
                            : "") +
             ",\"external\":" +
@@ -481,6 +586,8 @@ struct Source final {
     const bool subtitle_timeline_valid = !awaiting_seek_event && !seek_in_progress.load() &&
                                          last_epoch.load() >= epoch_floor.load() &&
                                          (!layer_surface || layer_ready.load());
+    if (subtitle_timeline_valid && (pump_requested || (paused == "yes" && !subtitle_id.empty())))
+      checked(mpv_quest_pump_text_queue(core), "Paused text queue");
     const auto subtitle_text = subtitle_timeline_valid ? property(core, "sub-text") : "";
     const auto subtitle_start = seconds_property(core, "sub-start"),
                subtitle_end = seconds_property(core, "sub-end");
@@ -488,8 +595,9 @@ struct Source final {
                                  std::chrono::steady_clock::now().time_since_epoch())
                                  .count();
     const auto eof = property(core, "eof-reached");
-    if (layer_surface && !layer_ready.load() && last_epoch.load() == 0 && epoch_floor.load() == 0 &&
-        dimensions.load() > 0 && !position.empty()) {
+    if (layer_surface && !software_fallback.load() && !layer_ready.load() &&
+        last_epoch.load() == 0 && epoch_floor.load() == 0 && dimensions.load() > 0 &&
+        !position.empty()) {
       const double seconds = std::strtod(position.c_str(), nullptr);
       if (std::isfinite(seconds) && seconds >= 0) {
         last_epoch.store(1);
@@ -562,7 +670,14 @@ struct Source final {
         ",\"audio_output\":" + quote(ao) + ",\"audio_pts_us\":" + audio_pts +
         ",\"audio_clock_available\":" + (audio_pts == "null" ? "false" : "true") +
         ",\"audio_track_id\":" + quote(aid) + ",\"audio_tracks\":" + tracks_json +
-        ",\"subtitle_tracks\":" + subtitles_json + ",\"subtitle\":" + subtitle_json +
+        ",\"audio_input_roles\":" + quote(input ? input->roles : "") +
+        ",\"audio_layout_status\":" + quote(input ? input->status : "") +
+        ",\"audio_failure\":" + audio_layouts.failure_json(active) +
+        ",\"whisper_serial\":" + std::to_string(file_audio.serial) +
+        ",\"whisper_level\":" + std::to_string(file_audio.enhanced ? 1 : 0) +
+        ",\"file_volume_step\":" + std::to_string(file_audio.step) +
+        ",\"whisper_error\":" + quote(file_audio.error) + ",\"subtitle_tracks\":" + subtitles_json +
+        ",\"subtitle\":" + subtitle_json +
         ",\"subtitle_import_command\":" + std::to_string(imported_subtitle_command) +
         ",\"subtitle_import_error\":" + quote(subtitle_import_error) +
         ",\"subtitle_delay_seconds\":" + quote(seconds_property(core, "sub-delay")) +
@@ -657,19 +772,24 @@ struct Source final {
         !std::isfinite(par) || par <= 0.0 || par > 16.0)
       par = 1.0;
     const auto stereo = property(core, "video-out-params/stereo-in");
+    const auto angle = property(core, "video-out-params/rotate");
+    const int rotation = immivio::frame_rotation(
+        std::atoi((angle.empty() ? property(core, "video-params/rotate") : angle).c_str()));
+    const auto transfer = property(core, "video-params/gamma");
+    color_conversion.store(transfer.empty() ||
+                           immivio::needs_sdr_color_conversion(transfer, dolby_profile5.load()));
+    hardware_decoding.store(property(core, "hwdec-current").rfind("mediacodec", 0) == 0);
+    const auto previous = dimensions.load();
+    require(layer_surface || !previous || previous == size, immivio::kSourceSizeChanged);
+    require(layer_surface || !previous || rotation == layer_rotation.load(),
+            immivio::kSourceRotationChanged);
+    layer_rotation.store(rotation);
     {
       std::lock_guard<std::mutex> lock(status_mutex);
-      pixel_aspect = par;
-      stereo_mode = stereo;
+      pixel_aspect = layer_surface ? par : immivio::frame_pixel_aspect(par, rotation);
+      stereo_mode = layer_surface ? stereo : immivio::frame_stereo_mode(stereo, rotation);
     }
-    const auto previous = dimensions.load();
-    require(layer_surface || previous == 0 || previous == size,
-            "MPV midstream size change requires a new format generation");
     dimensions.store(size);
-    if (layer_surface) {
-      const auto rotation = property(core, "video-params/rotate");
-      layer_rotation.store(rotation.empty() ? 0 : std::atoi(rotation.c_str()));
-    }
     wake.notify_one();
     return true;
   }
@@ -687,9 +807,20 @@ struct Source final {
         if (scripts != MPV_ERROR_OPTION_NOT_FOUND)
           checked(scripts, "Disable MPV scripts");
       }
+      const int ytdl = mpv_set_option_string(core, "ytdl", "no");
+      if (ytdl != MPV_ERROR_OPTION_NOT_FOUND)
+        checked(ytdl, "Disable URL helper");
+      option("video-crop", "0x0+0+0");
+      option("tls-verify", "yes");
+      if (!tls_ca_file.empty())
+        option("tls-ca-file", tls_ca_file.c_str());
+      option("curl-max-request-size", "32MiB");
       option("terminal", "no");
       option("vo", layer_surface ? "mediacodec_embed" : "libmpv");
-      option("hwdec", hardware ? "mediacodec" : "no");
+      const bool use_hardware = hardware && !abandoned_hardware.contains(path);
+      if (layer_surface && !use_hardware)
+        software_fallback.store(true);
+      option("hwdec", use_hardware ? "mediacodec" : "no");
       if (layer_surface) {
         int64_t window = static_cast<int64_t>(reinterpret_cast<intptr_t>(layer_surface->object));
         checked(mpv_set_option(core, "wid", MPV_FORMAT_INT64, &window), "MPV decoder Surface");
@@ -711,16 +842,17 @@ struct Source final {
       // override.
       option("hr-seek", exact_start ? "yes" : "no");
       if (audio) {
-        option("ao", "aaudio");
+        immivio::audio::stereo_output(option);
+        option("ao", silent ? "null" : "aaudio");
         option("aaudio-performance-mode", "low-latency");
       }
       // Network sources: a deep read-ahead absorbs Wi-Fi jitter for 8K
       // bitrates.
       option("cache", "auto");
-      option("demuxer-max-bytes", "256MiB");
+      option("demuxer-max-bytes", (std::to_string(network_cache_mib) + "MiB").c_str());
       option("demuxer-readahead-secs", "20");
       option("network-timeout", "30");
-      option("user-agent", "Thru3D-Media-Player (Android; libmpv)");
+      option("user-agent", "Immivio (Android; libmpv)");
       option("osd-level", "0");
       option("sub", "no");
       // External text sidecars are staged and decoded by the session owner.
@@ -728,7 +860,7 @@ struct Source final {
       option("sub-visibility", "no");
       option("secondary-sub-visibility", "no");
       option("secondary-sid", "no");
-      option("framedrop", "decoder+vo");
+      option("framedrop", layer_surface ? "decoder" : "decoder+vo");
       option("interpolation", "no");
       option("dither", "no");
       option("scale", "bilinear");
@@ -773,14 +905,11 @@ struct Source final {
         }
       }
 #endif
-      // Debug includes a message for every demuxer read/seek. Non-interleaved
-      // high-bitrate MP4s can produce large bursts of these, all forwarded to
-      // Android logcat on the control thread. Keep routine playback off that
-      // synchronous logging path.
-      const char *log_level = "warn";
+      // Decoder fallback and stream seek events are verbose. Consume them locally
+      // without copying potentially signed media URLs to Android logs.
+      const char *log_level = "v";
 #ifndef NDEBUG
       char requested_log_level[PROP_VALUE_MAX] = {};
-      log_level = "info"; // Retain decoder selection/fallback evidence in Debug builds.
       if (__system_property_get("debug.immivio.mpv.log", requested_log_level) > 0) {
         const std::string requested = requested_log_level;
         if (requested == "no" || requested == "fatal" || requested == "error" ||
@@ -791,6 +920,14 @@ struct Source final {
 #endif
       checked(mpv_request_log_messages(core, log_level), "MPV source log subscription");
       checked(mpv_initialize(core), "MPV source initialize");
+      immivio::WhisperAudio whisper([core](const std::vector<std::string> &args) {
+        std::vector<const char *> command;
+        for (const auto &arg : args)
+          command.push_back(arg.c_str());
+        command.push_back(nullptr);
+        return mpv_command(core, command.data());
+      });
+
       initialized_us.store(startup_us());
       checked(mpv_hook_add(core, 90, "on_preloaded", 0), "MediaCodec rate hook");
       checked(mpv_observe_property(core, 41, "sub-text", MPV_FORMAT_STRING),
@@ -808,23 +945,33 @@ struct Source final {
       require(render_ready.load() && !render_failed.load(),
               "MPV shared renderer failed to initialize");
       renderer_ready_us.store(startup_us());
-      if (!closing.load()) {
-        // From the beginning, start precisely even in speed mode: an edit list
-        // can place the first keyframe before 0 (H.264 B-frame preroll). A
-        // keyframe start shows that preroll frame with a negative PTS, which is
-        // never published, and paused startup then waits forever. Later seeks
-        // pass explicit flags, so this per-file option affects only the start.
-        const std::string start =
-            "start=" + std::to_string(start_ms / 1000.0) + (start_ms == 0 ? ",hr-seek=yes" : "");
+      immivio::OpenRangeRetry range;
+      immivio::BusyServerRetry busy;
+      immivio::NetworkSeekPattern seek_pattern;
+      immivio::LeadingAudioWait leading;
+      immivio::OpeningSeekWait opening;
+      immivio::FrameStepWatch step_watch;
+      immivio::PlaybackFailure hint;
+      bool hls_loopback = false, software_decoder = false, mov = false;
+      MainVideoTrack video;
+      auto load_source = [&] {
+        hint = {};
+        const std::string start = "start=" + std::to_string(start_ms / 1000.0) +
+                                  (start_ms == 0 ? ",hr-seek=yes" : "") + range.option();
         const char *load[] = {"loadfile", path.c_str(), "replace", "-1", start.c_str(), nullptr};
         checked(mpv_command(core, load), "MPV source loadfile");
         load_submitted_us.store(startup_us());
-      }
+      };
+      double cache_seconds = 3600000, readahead_seconds = 20;
+      mpv_get_property(core, "cache-secs", MPV_FORMAT_DOUBLE, &cache_seconds);
+      mpv_get_property(core, "demuxer-readahead-secs", MPV_FORMAT_DOUBLE, &readahead_seconds);
+      if (!closing.load())
+        load_source();
+      auto loaded_at = std::chrono::steady_clock::now();
       bool loaded = false;
       auto format_deadline = std::chrono::steady_clock::time_point::max();
       auto next_snapshot = std::chrono::steady_clock::now();
-      int64_t retry_position_ms = -1;
-      bool retry_exact = true;
+      immivio::SeekFrameRetry retry;
       bool retried_active_seek = false;
       while (!closing.load() && !render_failed.load()) {
 #ifndef NDEBUG
@@ -848,7 +995,8 @@ struct Source final {
         }
 #endif
 
-        if (loaded)
+        if (loaded && (hdr_to_sdr.load() != applied_hdr_mapping ||
+                       std::chrono::steady_clock::now() >= next_snapshot))
           dolby_color_mode(core);
 
         bool set_play = false, play = false, set_audio_track = false, set_audio_gain = false,
@@ -868,9 +1016,34 @@ struct Source final {
         int audio_id = -1;
         double volume = 100;
         int64_t seek = -1;
+        bool forward = false, hold = false, set_hold = false, pump = false, set_whisper = false,
+             boost = false;
+        int file_step = 0, secondary_ms = 0, steps = 0;
+        uint64_t file_serial = 0;
+        Companions extra_audio, extra_subtitles;
         {
           std::lock_guard<std::mutex> lock(commands_mutex);
           if (loaded) {
+            forward = pending_forward;
+            pending_forward = false;
+            steps = pending_steps;
+            pending_steps = 0;
+            set_hold = read_hold_dirty;
+            read_hold_dirty = false;
+            hold = desired_read_hold;
+            pump = pump_text;
+            pump_text = false;
+            secondary_ms = desired_secondary_ms;
+            set_whisper = whisper_dirty;
+            whisper_dirty = false;
+            boost = desired_whisper;
+            file_step = desired_file_step;
+            file_serial = whisper_request;
+            if (companions_queued) {
+              extra_audio.swap(pending_audio_files);
+              extra_subtitles.swap(pending_caption_files);
+              companions_queued = false;
+            }
             set_sync = sync_dirty;
             sync_dirty = false;
             subtitle_ms = desired_subtitle_ms;
@@ -909,6 +1082,29 @@ struct Source final {
             secondary_command = desired_secondary_command;
           }
         }
+        if (set_hold) {
+          double seconds = hold ? 0 : cache_seconds, ahead = hold ? 0 : readahead_seconds;
+          checked(mpv_set_property(core, "cache-secs", MPV_FORMAT_DOUBLE, &seconds), "Read hold");
+          checked(mpv_set_property(core, "demuxer-readahead-secs", MPV_FORMAT_DOUBLE, &ahead),
+                  "Read ahead");
+        }
+        if (audio)
+          add_tracks(core, "audio-add", extra_audio);
+        add_tracks(core, "sub-add", extra_subtitles);
+        if (pump || !extra_audio.empty() || !extra_subtitles.empty())
+          next_snapshot = std::chrono::steady_clock::now();
+        const int64_t now_ms = startup_us() / 1000;
+        if (set_whisper)
+          whisper.request(file_step, boost, file_serial, now_ms);
+        if (whisper.pending())
+          whisper.tick(now_ms, property(core, "pause") == "no" &&
+                                   property(core, "paused-for-cache") != "yes");
+        if (set_play || seek >= 0) {
+          if (step_watch.active() && seek >= 0 && !set_play && !play)
+            checked(mpv_set_property_string(core, "pause", "yes"), "Cancel frame step before seek");
+          step_watch.cancel();
+          stepping_active.store(false);
+        }
         if (set_play && !play) {
           checked(mpv_set_property_string(core, "pause", "yes"), "MPV source pause before audio");
           playback_paused.store(true);
@@ -916,6 +1112,7 @@ struct Source final {
         if (set_speed)
           checked(mpv_set_property(core, "speed", MPV_FORMAT_DOUBLE, &speed), "MPV playback speed");
         if (set_audio_track) {
+          audio_layouts.select(audio_id);
           const auto selected =
               audio_id < 0 ? "auto" : (audio_id == 0 ? "no" : std::to_string(audio_id));
           checked(mpv_set_property_string(core, "aid", selected.c_str()), "MPV audio track");
@@ -931,8 +1128,10 @@ struct Source final {
           double sub_seconds = subtitle_ms / 1000.0, audio_seconds = audio_ms / 1000.0;
           checked(mpv_set_property(core, "sub-delay", MPV_FORMAT_DOUBLE, &sub_seconds),
                   "MPV subtitle delay");
-          checked(mpv_set_property(core, "secondary-sub-delay", MPV_FORMAT_DOUBLE, &sub_seconds),
-                  "MPV secondary subtitle shared delay");
+          double secondary_seconds = secondary_ms / 1000.0;
+          checked(
+              mpv_set_property(core, "secondary-sub-delay", MPV_FORMAT_DOUBLE, &secondary_seconds),
+              "MPV secondary subtitle delay");
           secondary_command_applied = std::max(secondary_command_applied, sync_command);
           checked(mpv_set_property(core, "audio-delay", MPV_FORMAT_DOUBLE, &audio_seconds),
                   "MPV audio delay");
@@ -968,25 +1167,30 @@ struct Source final {
               subtitle_command_applied = std::max(subtitle_command_applied, subtitle_command);
               next_snapshot = std::chrono::steady_clock::now();
             });
+        const auto floor = epoch_floor.load();
+        const auto now = startup_us();
         const auto restart = seek_restart_at_us.load();
-        const bool missing_seek_frame =
-            epoch_floor.load() > last_epoch.load() &&
-            (seek_render_failed.load() || (restart >= 0 && startup_us() - restart >= 2000000));
-        const bool retrying = seek < 0 && missing_seek_frame && seek_retry_armed.exchange(false);
+        // Keep the existing two-second watchdog for a missing frame, and
+        // give a failed map half a second after restart to recover on its own.
+        const bool missing =
+            seek_render_failed.load() || (restart >= 0 && now - restart >= 2000000);
+        const bool retrying =
+            missing && retry.may_issue(play, seek >= 0, floor, last_epoch.load(), floor, now) &&
+            seek_retry_armed.exchange(false);
         if (retrying) {
-          seek = retry_position_ms;
-          seek_exact = retry_exact;
+          seek = retry.position_ms;
+          seek_exact = retry.exact;
           seek_frame_retries.fetch_add(1);
         }
         if (seek >= 0) {
           ActiveFlag seeking(seek_in_progress);
           retried_active_seek = retrying;
           seek_render_failed.store(false);
-          if (!retrying) {
-            retry_position_ms = seek;
-            retry_exact = seek_exact;
-            seek_retry_armed.store(!layer_surface && hardware);
-          }
+          retry = retrying ? immivio::SeekFrameRetry{}
+                           : immivio::SeekFrameRetry::arm(seek, seek_exact, floor,
+                                                          layer_surface != nullptr,
+                                                          hardware_decoding.load());
+          seek_retry_armed.store(retry.floor != 0);
           seek_requested_at_us.store(startup_us());
           seek_event_at_us.store(-1);
           seek_restart_at_us.store(-1);
@@ -1026,7 +1230,13 @@ struct Source final {
 
           playback_seeking.store(true);
           playback_epoch.store(epoch_floor.load());
-          playback_pts_us.store(seek * 1000);
+          late_frames.interrupted();
+          seek_pattern = {};
+          {
+            std::lock_guard<std::mutex> lock(frames_mutex);
+            superseded_images.fetch_add(
+                immivio::retire_superseded_decoder_images(slots, token_sequence + 1));
+          }
 
           __android_log_print(
               ANDROID_LOG_INFO, "ImmivioMpvSource",
@@ -1035,14 +1245,26 @@ struct Source final {
               static_cast<unsigned long long>(epoch_floor.load()), seek_exact ? "exact" : "speed");
           seeks_started.fetch_add(1);
           last_seek_exact.store(seek_exact);
-          const auto seconds = std::to_string(seek / 1000.0);
+          immivio::KeyframeSeek target{false, seek / 1000.0};
+          if (forward && !seek_exact) {
+            double clock = 0, duration = 0;
+            const bool has_clock =
+                mpv_get_property(core, "time-pos", MPV_FORMAT_DOUBLE, &clock) >= 0;
+            const bool has_duration =
+                mpv_get_property(core, "duration", MPV_FORMAT_DOUBLE, &duration) >= 0;
+            target = immivio::forward_keyframe_seek(seek, has_clock, clock, has_duration, duration);
+          }
+          const auto seconds = std::to_string(target.seconds);
           const char *command[] = {"seek", seconds.c_str(),
-                                   seek_exact ? "absolute+exact" : "absolute+keyframes", nullptr};
+                                   seek_exact        ? "absolute+exact"
+                                   : target.relative ? "relative+keyframes"
+                                                     : "absolute+keyframes",
+                                   nullptr};
           checked(mpv_command(core, command), "MPV source seek");
           seek_command_returned_at_us.store(startup_us());
           seeks_completed.fetch_add(1);
         }
-        if (set_play && play) {
+        if (set_play && play && !software_fallback.load()) {
           checked(mpv_set_property_string(core, "pause", "no"), "MPV source play");
           playback_paused.store(false);
         }
@@ -1060,12 +1282,38 @@ struct Source final {
         }
 #endif
 
+        if (steps && (!set_play || !play) && seek < 0 && property(core, "pause") == "yes") {
+          const auto count = std::to_string(steps);
+          const char *command[] = {"frame-step", count.c_str(), "play", nullptr};
+          if (mpv_command(core, command) >= 0) {
+            step_watch.issue(startup_us());
+            frame_steps.fetch_add(steps);
+          }
+        } else if (step_watch.active() &&
+                   step_watch.poll(property(core, "pause") == "yes",
+                                   property(core, "paused-for-cache") == "yes", startup_us())) {
+          checked(mpv_set_property_string(core, "pause", "yes"), "Frame step pause");
+        }
+        if (steps || stepping_active.load())
+          stepping_active.store(step_watch.active());
         const auto *event = mpv_wait_event(core, 0.01);
 
         require(event != nullptr, "MPV source event unavailable");
         if (event->event_id == MPV_EVENT_HOOK && event->reply_userdata == 90) {
           const auto *hook = static_cast<mpv_event_hook *>(event->data);
-          set_decoder_rate(core);
+          const auto format_name = property(core, "file-format");
+          mov = format_name.rfind("mov", 0) == 0;
+          if (immivio::reads_from_first_packet(format_name, start_ms))
+            checked(mpv_set_property_string(core, "start", "none"), "Transport stream start");
+          video = set_decoder_rate(core);
+          if (use_hardware &&
+              immivio::remote_untimed_in_software(path, android_get_device_api_level(), format_name,
+                                                  video.codec, video.width, video.height)) {
+            checked(mpv_set_property_string(core, "hwdec", "no"),
+                    "Untimed stream software decoder");
+            if (layer_surface)
+              software_fallback.store(true);
+          }
 
           checked(mpv_hook_continue(core, hook->id), "Continue decoder rate hook");
         } else if (event->event_id == MPV_EVENT_LOG_MESSAGE) {
@@ -1074,11 +1322,49 @@ struct Source final {
           if (debug_seek_trace) {
             std::lock_guard<std::mutex> lock(seek_trace_mutex);
             seek_trace.consume(log->prefix, log->text, startup_us());
-            // In this opt-in mode raw MPV messages never reach logcat.
-          } else
+          }
 #endif
-            __android_log_print(ANDROID_LOG_INFO, "ImmivioMpvSource", "[%s] %s", log->prefix,
-                                log->text);
+          if (audio_layouts.observe(log->prefix, log->text))
+            next_snapshot = std::chrono::steady_clock::now();
+          if (loaded && network && std::string_view(log->prefix) == "curl") {
+            unsigned long long from = 0, to = 0;
+            if (std::sscanf(log->text, "stream level seek from %llu to %llu", &from, &to) == 2) {
+              if (!dimensions.load() && opening.searching())
+                format_deadline = immivio::LeadingAudioWait::extended(
+                    format_deadline, std::chrono::steady_clock::now(),
+                    loaded_at + std::chrono::seconds(immivio::OpeningSeekWait::limit_seconds),
+                    std::chrono::seconds(immivio::OpeningSeekWait::wait_seconds));
+              if (mov && audio && seek_pattern.observe(from, to))
+                interleave_suspect.store(true);
+            }
+          }
+          if (immivio::layer_software_decoder(layer_surface != nullptr, false, log->prefix,
+                                              log->text))
+            software_decoder = true;
+          if (immivio::layer_video_chain_failed(layer_surface != nullptr, false,
+                                                log->log_level <= MPV_LOG_LEVEL_ERROR, log->prefix,
+                                                log->text)) {
+            software_fallback.store(true);
+            mpv_set_property_string(core, "pause", "yes");
+          }
+          const bool lost_decoder = immivio::hardware_decoder_abandoned(log->prefix, log->text);
+          if (lost_decoder || immivio::playback_reset(log->prefix, log->text)) {
+            if (lost_decoder) {
+              hardware_decoding.store(false);
+              if (immivio::software_can_carry(video.width, video.height))
+                abandoned_hardware.remember(path);
+              if (layer_surface)
+                software_fallback.store(true);
+            }
+            reset_drops.store(0);
+            reset_at_us.store(startup_us());
+            std::lock_guard<std::mutex> lock(frames_mutex);
+            superseded_images.fetch_add(
+                immivio::retire_superseded_decoder_images(slots, token_sequence + 1));
+          }
+          hls_loopback |= immivio::hls_loopback_log(log->text);
+          if (log->log_level <= MPV_LOG_LEVEL_ERROR && hint.reason.empty())
+            hint = immivio::playback_log_failure(log->prefix, log->text);
         } else if (event->event_id == MPV_EVENT_PROPERTY_CHANGE && event->reply_userdata == 41) {
           next_snapshot = std::chrono::steady_clock::now();
 #ifndef NDEBUG
@@ -1093,30 +1379,16 @@ struct Source final {
               mpv_get_property(core, "current-tracks/video/demux-h", MPV_FORMAT_INT64,
                                &coded_height) >= 0 &&
               coded_width > 0 && coded_height > 0) {
-            snapshot(core);
+            snapshot(core, whisper);
             check_source_dimensions(coded_width, coded_height);
           }
-          if (!loaded && audio)
-            for (const auto &[location, title] : audio_files) {
-              // "auto": listed for the user, never selected over the video's
-              // own audio.
-              const char *add[] = {"audio-add", location.c_str(), "auto", title.c_str(), nullptr};
-              const int added = mpv_command(core, add);
-              __android_log_print(added < 0 ? ANDROID_LOG_WARN : ANDROID_LOG_INFO,
-                                  "ImmivioMpvSource", "Extra audio track '%s': %s", title.c_str(),
-                                  mpv_error_string(added));
-            }
-          if (!loaded)
-            for (const auto &[location, title] : subtitle_files) {
-              // Preserve the CC off/selected state, including a command sent
-              // while loading. Godot renders sub-text in its own Label3D; never
-              // burn it into the video.
-              const char *add[] = {"sub-add", location.c_str(), "auto", title.c_str(), nullptr};
-              const int added = mpv_command(core, add);
-              __android_log_print(added < 0 ? ANDROID_LOG_WARN : ANDROID_LOG_INFO,
-                                  "ImmivioMpvSource", "Extra subtitle track '%s': %s",
-                                  title.c_str(), mpv_error_string(added));
-            }
+          if (!loaded) {
+            if (audio)
+              add_tracks(core, "audio-add", audio_files);
+            add_tracks(core, "sub-add", subtitle_files);
+          }
+          loaded_at = std::chrono::steady_clock::now();
+          hint = {};
           file_loaded_us.store(startup_us());
           loaded = true;
           set_state("ready");
@@ -1143,14 +1415,19 @@ struct Source final {
             // Keep it subscribed through the bounded numeric tail.
           }
 #endif
+          retry.restarted(startup_us());
           playback_seeking.store(false);
-          if (layer_surface && format(core)) {
+          if (layer_surface && !software_fallback.load() && format(core)) {
             last_epoch.store(playback_epoch.load());
             layer_ready.store(true);
           }
           render_pending.store(true);
           wake.notify_all();
+        } else if (event->event_id == MPV_EVENT_AUDIO_RECONFIG) {
+          whisper.invalidate(now_ms);
         } else if (event->event_id == MPV_EVENT_SEEK) {
+          whisper.invalidate(now_ms);
+          late_frames.interrupted();
           int64_t unset = -1;
           if (seek_requested_at_us.load() >= 0)
             seek_event_at_us.compare_exchange_strong(unset, startup_us());
@@ -1158,8 +1435,38 @@ struct Source final {
           core_eof.store(false);
         } else if (event->event_id == MPV_EVENT_END_FILE) {
           const auto *end = static_cast<const mpv_event_end_file *>(event->data);
-          if (end->error < 0)
-            throw std::runtime_error(std::string("MPV playback: ") + mpv_error_string(end->error));
+          if (end->error < 0) {
+            const int http = end->error == MPV_ERROR_LOADING_FAILED ? end->http_status : 0;
+            if (!closing.load() && network && range.take(http, loaded)) {
+              load_source();
+              continue;
+            }
+            if (!closing.load() && busy.take(http, loaded, path)) {
+              server_busy.store(true);
+              const auto again = std::chrono::steady_clock::now() +
+                                 std::chrono::milliseconds(immivio::BusyServerRetry::pause_ms);
+              while (!closing.load() && std::chrono::steady_clock::now() < again)
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+              server_busy.store(false);
+              if (!closing.load())
+                load_source();
+              continue;
+            }
+            if (immivio::layer_end_is_software_fallback(layer_surface != nullptr, false,
+                                                        software_decoder,
+                                                        end->error == MPV_ERROR_NOTHING_TO_PLAY))
+              software_fallback.store(true);
+            auto failure = immivio::hls_loopback_failure(
+                immivio::playback_end_failure(end->error, http ? immivio::PlaybackFailure{} : hint),
+                hls_loopback && !http);
+            if (http)
+              failure = {"http_error", "opening", "HTTP " + std::to_string(http)};
+            set_state("failed",
+                      std::string("MPV playback: ") + mpv_error_string(end->error) +
+                          (failure.detail.empty() ? "" : " - " + failure.detail),
+                      failure, end->error, http);
+            break;
+          }
           set_state(end->reason == MPV_END_FILE_REASON_EOF ? "ended" : "stopped");
           // Preserve EOF slots and the last source frame until consumer
           // retirement.
@@ -1170,7 +1477,16 @@ struct Source final {
           // Synchronous property reads before FILE_LOADED can wait for the very
           // on_preloaded hook this client still has to consume. Drain events first.
           if (loaded)
-            snapshot(core);
+            snapshot(core, whisper, pump);
+          if (loaded && network && audio && !dimensions.load()) {
+            double cached = 0;
+            if (mpv_get_property(core, "demuxer-cache-duration", MPV_FORMAT_DOUBLE, &cached) >= 0 &&
+                leading.grew(cached))
+              format_deadline = immivio::LeadingAudioWait::extended(
+                  format_deadline, std::chrono::steady_clock::now(),
+                  loaded_at + std::chrono::seconds(immivio::LeadingAudioWait::limit_seconds),
+                  std::chrono::seconds(immivio::LeadingAudioWait::wait_seconds));
+          }
           if (loaded && last_epoch.load() == 0 &&
               std::chrono::steady_clock::now() >= format_deadline)
             throw std::runtime_error("MPV decoder produced no video frame");
@@ -1184,16 +1500,21 @@ struct Source final {
       if (render_failed.load())
         set_state("failed", "Shared renderer failed; see render_error");
     } catch (const std::exception &failure) {
-      set_state("failed", failure.what());
+      auto failure_info = immivio::playback_exception_failure(failure.what());
+      if (std::string_view(failure.what()).rfind("Video resolution ", 0) == 0)
+        failure_info = immivio::playback_exception_failure(immivio::kSourceDimensionsExceeded);
+      set_state("failed", failure.what(), failure_info);
     }
-    closing.store(true);
-    wake.notify_all();
+    close_stage.store("renderer");
+    request_close();
     // Rendering disposes its context before this ordinary API destroys the
     // core.
     if (render_thread.joinable())
       render_thread.join();
+    close_stage.store("core");
     if (core)
       mpv_terminate_destroy(core);
+    close_stage.store("done");
     done.store(true);
   }
   void allocate(Slot &slot, int width, int height) {
@@ -1225,7 +1546,7 @@ struct Source final {
           glDeleteSync(slot.fence);
           slot.fence = nullptr;
           slot.phase = Phase::free;
-          // completed
+          slot.drop_image();
         }
       }
   }
@@ -1283,7 +1604,8 @@ struct Source final {
       int64_t last_target_us = 0; // render thread only
       double owed_us = 0;         // display time owed to the cap since the last kept frame
       uint64_t cadence_floor = 0;
-      uint64_t render_sequence = 0;
+      require(mpv_quest_source_frame_api_version() == QUEST_MPV_SOURCE_FRAME_API_VERSION,
+              "MPV source frame API mismatch");
       while (true) {
         bool resolve_final = false;
         bool final_resolved = false;
@@ -1301,10 +1623,7 @@ struct Source final {
           needs_frame |= (mpv_render_context_update(renderer) & MPV_RENDER_UPDATE_FRAME) != 0;
         const bool forced = force_redraw.exchange(false);
         needs_frame |= forced;
-        // Public render IDs name transactions, not decoded images. A further
-        // keep-open redraw would replace the terminal ID with a new one and
-        // prevent the consumer from completing EOF. Still service update()
-        // above; only an explicit redraw or a new epoch may replace this image.
+        // Keep the resolved EOF identity while servicing advanced-control updates.
         if (final_resolved && !forced) {
           if (needs_frame && !seek_in_progress.load() && core_eof.load()) {
             // ADVANCED_CONTROL still requires acknowledging FRAME updates.
@@ -1378,9 +1697,9 @@ struct Source final {
           owed_us = 0;
           cadence_floor = epoch_floor.load();
         }
-        bool stepping = false;
+        bool stepping = stepping_active.load();
 #ifndef NDEBUG
-        stepping = debug_step_active.load();
+        stepping |= debug_step_active.load();
 #endif
         const bool waiting_seek_frame = last_epoch.load() < epoch_floor.load();
         if (cap > 0 && !forced && !final_render && !stepping && !waiting_seek_frame) {
@@ -1432,14 +1751,17 @@ struct Source final {
           continue;
         const int width = static_cast<int>(packed >> 32),
                   height = static_cast<int>(packed & 0xffffffffu);
-        int out_width = width, out_height = height;
-        const int width_cap = max_output_width.load();
-        if (width_cap > 0 && width > width_cap) {
-          out_width = width_cap & ~1;
-          out_height = std::max(
-              2,
-              static_cast<int>(std::lround(static_cast<double>(height) * out_width / width)) & ~1);
-        }
+        const int rotation = layer_rotation.load();
+        const int cap_width = max_output_width.load();
+        const auto size = immivio::frame_color_size(width, height, rotation, cap_width);
+        const bool export_image = immivio::can_export_decoder_image(
+            direct.load() && !immivio::output_cap_shrinks(width, height, rotation, cap_width),
+            forced, rotation, hardware_decoding.load(), color_conversion.load());
+        // mpv still selects, maps and timestamps the frame. A tiny target avoids
+        // writing the full RGBA image for the external-buffer path.
+        const int out_width = export_image ? 16 : size.width,
+                  out_height = export_image ? 8 : size.height;
+        bool waiting_image = false;
         Slot *target = nullptr;
         const int gpu_limit = max_gpu_frames.load();
         int gpu_pending = 0;
@@ -1472,7 +1794,7 @@ struct Source final {
               for (auto &slot : slots) {
                 if (slot.phase == Phase::free && slot.color && !target)
                   target = &slot;
-                if (slot.phase == Phase::ready &&
+                if (slot.phase == Phase::ready && !slot.image &&
                     (gpu_limit == 0 || gpu_ready[&slot - slots.data()])) {
                   ++ready_count;
                   if (!oldest_ready || slot.token < oldest_ready->token)
@@ -1482,31 +1804,31 @@ struct Source final {
               if (!target && ready_count > 1)
                 target = oldest_ready;
             }
-            if (!target)
-              for (auto &slot : slots)
-                if (slot.phase == Phase::free) {
-                  target = &slot;
-                  break;
-                }
-            if (!target)
-              for (auto &slot : slots)
-                if (slot.phase == Phase::ready &&
-                    (gpu_limit == 0 || gpu_ready[&slot - slots.data()]) &&
-                    (!target || slot.token < target->token))
-                  target = &slot;
+            if (!target) {
+              target = immivio::writable_source_slot(
+                  slots,
+                  [](const Slot &slot) {
+                    const auto result = glClientWaitSync(slot.fence, 0, 0);
+                    require(result != GL_WAIT_FAILED, "MPV decoder producer fence failed");
+                    return result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED;
+                  },
+                  waiting_image);
+            }
             if (target) {
               if (target->fence) {
                 glDeleteSync(target->fence);
                 target->fence = nullptr;
               }
 
+              target->drop_image();
               target->phase = Phase::rendering;
             }
           }
         }
         needs_frame = false;
         if (!target) {
-          if (final_render || waiting_seek_frame || playback_paused.load() || forced) {
+          if (waiting_image || final_render || waiting_seek_frame || playback_paused.load() ||
+              forced) {
             // A paused seek/redraw can be the only frame that will arrive. Keep
             // it pending until storage is ready instead of dropping it and
             // stalling.
@@ -1542,11 +1864,18 @@ struct Source final {
           target->out_height = out_height;
         }
         RenderFrame ticket{};
+        ticket.struct_size = sizeof(ticket);
+        ticket.api_version = QUEST_MPV_SOURCE_FRAME_API_VERSION;
+        quest_mpv_export exported{};
+        exported.struct_size = sizeof(exported);
         mpv_opengl_fbo fbo{static_cast<int>(target->fbo), out_width, out_height, GL_RGBA8};
         int flip = 0;
-        mpv_render_param frame[] = {{MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
-                                    {MPV_RENDER_PARAM_FLIP_Y, &flip},
-                                    {MPV_RENDER_PARAM_INVALID, nullptr}};
+        mpv_render_param frame[] = {
+            {MPV_RENDER_PARAM_OPENGL_FBO, &fbo},
+            {MPV_RENDER_PARAM_FLIP_Y, &flip},
+            {MPV_RENDER_PARAM_QUEST_SOURCE_FRAME, &ticket},
+            {export_image ? MPV_RENDER_PARAM_QUEST_EXPORT : MPV_RENDER_PARAM_INVALID, &exported},
+            {MPV_RENDER_PARAM_INVALID, nullptr}};
         const auto render_started = std::chrono::steady_clock::now();
 #ifndef NDEBUG
         mpv_render_frame_info trace_info{};
@@ -1585,24 +1914,37 @@ struct Source final {
         }
 #endif
         mpv_render_context_report_swap(renderer);
-        if (render_result >= 0) {
-          ticket.flags = FRAME_HAS_IMAGE | FRAME_CLOCK_VALID | FRAME_RENDER_VALID;
-          ticket.frame_id = ++render_sequence;
-          ticket.render_sequence = render_sequence;
-          ticket.source_epoch = playback_epoch.load();
-          ticket.media_pts_us = playback_pts_us.load();
-          ticket.width = width;
-          ticket.height = height;
-          ticket.crop_x1 = width;
-          ticket.crop_y1 = height;
-          if (dolby_profile5.load())
-            dolby_frames.fetch_add(1);
+        if (exported.exported) {
+          target->image = reinterpret_cast<AImage *>(static_cast<uintptr_t>(exported.image));
+          target->buffer =
+              reinterpret_cast<AHardwareBuffer *>(static_cast<uintptr_t>(exported.hardware_buffer));
+          AHardwareBuffer_Desc desc{};
+          AHardwareBuffer_describe(target->buffer, &desc);
+          target->buffer_width = static_cast<int>(desc.width);
+          target->buffer_height = static_cast<int>(desc.height);
+          decoder_exports.fetch_add(1);
         }
-        if (render_result == MPV_ERROR_GENERIC && waiting_seek_frame && seek_retry_armed.load()) {
-          std::lock_guard<std::mutex> lock(frames_mutex);
-          target->phase = Phase::free;
-          seek_render_failed.store(true);
-          continue;
+        if (render_result == MPV_ERROR_GENERIC && (ticket.flags & QUEST_MPV_HAS_IMAGE)) {
+          bool ignore = ticket.source_epoch < epoch_floor.load();
+          if (!ignore && waiting_seek_frame && seek_retry_armed.load()) {
+            seek_render_failed.store(true);
+            ignore = true;
+          }
+          // The control thread can receive the reset log just after this failed map.
+          for (int i = 0; !ignore && i <= 20 && !closing.load(); ++i) {
+            const auto at = reset_at_us.load();
+            if (at >= 0 && startup_us() - at < 3000000) {
+              ignore = reset_drops.fetch_add(1) < 16;
+              break;
+            }
+            if (i < 20)
+              std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          }
+          if (ignore) {
+            std::lock_guard<std::mutex> lock(frames_mutex);
+            target->phase = Phase::free;
+            continue;
+          }
         }
         checked(render_result, "MPV immutable color render");
         rendered.fetch_add(1);
@@ -1610,7 +1952,12 @@ struct Source final {
           int64_t unset = -1;
           seek_render_at_us.compare_exchange_strong(unset, startup_us());
         }
-        const uint64_t required = FRAME_HAS_IMAGE | FRAME_CLOCK_VALID | FRAME_RENDER_VALID;
+        if (dolby_profile5.load())
+          dolby_frames.fetch_add(1);
+        if (ticket.flags & QUEST_MPV_PTS_VALID)
+          ticket.media_pts_us = immivio::shown_pts_us(ticket.media_pts_us);
+        const uint64_t required =
+            QUEST_MPV_HAS_IMAGE | QUEST_MPV_PTS_VALID | QUEST_MPV_RENDER_VALID;
         const bool valid = (ticket.flags & required) == required && ticket.source_epoch > 0 &&
                            ticket.frame_id > 0 && ticket.media_pts_us >= 0 &&
                            ticket.media_pts_us <= std::numeric_limits<int64_t>::max() / 1000;
@@ -1620,20 +1967,42 @@ struct Source final {
           invalid_frame_id.store(ticket.frame_id);
           invalid_pts_us.store(ticket.media_pts_us);
         }
+        // Discarded exports still have a GPU read queued by the small mpv draw.
+        auto discard = [&] {
+          if (!target->image) {
+            target->phase = Phase::free;
+            return;
+          }
+          target->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+          require(target->fence != nullptr, "MPV discarded image fence failed");
+          glFlush();
+          target->phase = Phase::retiring;
+        };
         if (!valid || closing.load()) {
           invalid_frames.fetch_add(!valid);
-          target->phase = Phase::free;
-
+          discard();
           continue;
         }
         const bool default_crop = ticket.crop_x0 == 0 && ticket.crop_y0 == 0 &&
                                   ticket.crop_x1 == 0 && ticket.crop_y1 == 0;
         const bool full_crop = ticket.crop_x0 == 0 && ticket.crop_y0 == 0 &&
                                ticket.crop_x1 == width && ticket.crop_y1 == height;
-        require(ticket.width == width && ticket.height == height && ticket.rotation_degrees == 0 &&
+        require(ticket.width == width && ticket.height == height &&
+                    immivio::frame_rotation(ticket.rotation_degrees) == rotation &&
                     (default_crop || full_crop),
-                "MPV transformed source needs an explicit format mapping "
-                "before publication");
+                immivio::kSourceFrameFormatChanged);
+        // Redrawing a previously exported image may identify EOF but cannot
+        // transfer ownership twice. Never publish the small scratch texture.
+        if (export_image && !target->image) {
+          if (final_render && core_eof.load() && ticket.source_epoch >= epoch_floor.load())
+            final_ticket = ticket;
+          target->phase = Phase::free;
+          if (!final_render && !(ticket.flags & (QUEST_MPV_REDRAW | QUEST_MPV_REPEAT))) {
+            force_redraw.store(true);
+            wake.notify_one();
+          }
+          continue;
+        }
         auto observed_epoch = last_epoch.load();
         while (observed_epoch < ticket.source_epoch &&
                !last_epoch.compare_exchange_weak(observed_epoch, ticket.source_epoch)) {
@@ -1648,8 +2017,7 @@ struct Source final {
         if ((!forced && ticket.frame_id == last_acquired_id &&
              ticket.source_epoch == last_acquired_epoch) ||
             ticket.source_epoch < epoch_floor.load()) {
-          target->phase = Phase::free;
-
+          discard();
           continue;
         }
         require(token_sequence < static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
@@ -1678,13 +2046,16 @@ struct Source final {
       render_failed.store(true);
       wake.notify_all();
     }
-    if (renderer) {
+    if (renderer)
       mpv_render_context_set_update_callback(renderer, nullptr, nullptr);
-      mpv_render_context_free(renderer);
-    }
+    // Free the reader only after the last exported image returns.
     // Closing after failure also waits for any previously issued consumer
     // leases.
     if (context != EGL_NO_CONTEXT && eglGetCurrentContext() == context) {
+      {
+        std::lock_guard<std::mutex> lock(frames_mutex);
+        immivio::retire_superseded_decoder_images(slots, token_sequence + 1);
+      }
       while (!abandoned.load()) {
         bool held = false;
         try {
@@ -1701,7 +2072,10 @@ struct Source final {
       }
       {
         std::lock_guard<std::mutex> lock(frames_mutex);
+        if (abandoned.load() || render_failed.load())
+          glFinish();
         for (auto &slot : slots) {
+          slot.drop_image();
           if (slot.fence)
             glDeleteSync(slot.fence);
           slot.fence = nullptr;
@@ -1714,6 +2088,8 @@ struct Source final {
       }
       if (glGetError() != GL_NO_ERROR)
         render_failed.store(true);
+      if (renderer)
+        mpv_render_context_free(renderer);
       if (!eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
         render_failed.store(true);
     }
@@ -1750,9 +2126,12 @@ struct Source final {
       return "";
     glDeleteSync(newest->fence);
     newest->fence = nullptr;
-    require(glIsTexture(newest->color), "MPV shared texture is invisible in Godot context");
+    require(newest->image || glIsTexture(newest->color),
+            "MPV shared texture is invisible in Godot context");
     newest->phase = Phase::acquired;
     last_acquired_token = newest->token;
+    superseded_images.fetch_add(
+        immivio::retire_superseded_decoder_images(slots, last_acquired_token));
     acquired.fetch_add(1);
 #ifndef NDEBUG
     if (debug_seek_trace && seek_trace_subscribed) {
@@ -1781,23 +2160,33 @@ struct Source final {
       stereo = stereo_mode;
     }
     return "{\"producer_token\":" + std::to_string(newest->token) +
-           ",\"color_texture_id\":" + std::to_string(newest->color) +
+           ",\"color_texture_id\":" + std::to_string(newest->image ? 0 : newest->color) +
            ",\"frame_id\":" + std::to_string(t.frame_id) +
            ",\"pts_us\":" + std::to_string(t.media_pts_us) +
            ",\"source_epoch\":" + std::to_string(t.source_epoch) +
            ",\"render_sequence\":" + std::to_string(t.render_sequence) +
            ",\"source_flags\":" + std::to_string(t.flags) +
-           ",\"width\":" + std::to_string(newest->out_width) +
-           ",\"height\":" + std::to_string(newest->out_height) +
+           ",\"width\":" + std::to_string(newest->image ? t.width : newest->out_width) +
+           ",\"height\":" + std::to_string(newest->image ? t.height : newest->out_height) +
            ",\"source_width\":" + std::to_string(t.width) +
            ",\"source_height\":" + std::to_string(t.height) +
            ",\"pixel_aspect\":" + std::to_string(par) + ",\"stereo_mode\":" + quote(stereo) +
            ",\"source_crop\":[" + std::to_string(t.crop_x0) + "," + std::to_string(t.crop_y0) +
            "," + std::to_string(t.crop_x1) + "," + std::to_string(t.crop_y1) +
-           "],\"rotation_degrees\":" + std::to_string(t.rotation_degrees) +
-           ",\"color_target\":\"GL_TEXTURE_2D\",\"color_format\":\"GL_RGBA8\","
-           "\"owner_context_shared\":true,\"producer_fence_ready\":true," +
-           "\"source_ticket_valid\":true,\"source_pts_verified\":" + "false" +
+           "],\"rotation_degrees\":0,\"source_rotation_degrees\":" +
+           std::to_string(immivio::frame_rotation(t.rotation_degrees)) +
+           (newest->image
+                ? ",\"color_target\":\"AHardwareBuffer\",\"color_format\":\"decoder\",\"hardware_"
+                  "buffer\":" +
+                      std::to_string(
+                          static_cast<int64_t>(reinterpret_cast<uintptr_t>(newest->buffer))) +
+                      ",\"buffer_width\":" + std::to_string(newest->buffer_width) +
+                      ",\"buffer_height\":" + std::to_string(newest->buffer_height)
+                : std::string(
+                      ",\"color_target\":\"GL_TEXTURE_2D\",\"color_format\":\"GL_RGBA8\"")) +
+           ",\"owner_context_shared\":true,\"producer_fence_ready\":true," +
+           // Keep the legacy Kotlin contract. pts_us comes from this render's image.
+           "\"source_ticket_valid\":true,\"source_pts_verified\":false" +
            ",\"source_ticket_origin\":" + quote("standard_libmpv_render") +
            ",\"immutable_color_frame\":true,\"coords\":\"top-left; MPV "
            "FLIP_Y=0\"}";
@@ -1826,7 +2215,8 @@ struct Source final {
     for (auto &slot : slots)
       if (slot.token == token && slot.phase == Phase::acquired)
         selected = &slot;
-    require(selected && selected->ticket.width == 1280 && selected->ticket.height == 640,
+    require(selected && !selected->image && selected->ticket.width == 1280 &&
+                selected->ticket.height == 640,
             "Code samples require a held 1280x640 identity fixture");
     GLint read_fbo = 0, pack = 0, alignment = 0, row_length = 0, skip_rows = 0, skip_pixels = 0;
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_fbo);
@@ -1868,7 +2258,9 @@ struct Source final {
   }
   std::string status() {
     std::string snapshot, state_copy, error_copy, render_error_copy, final_copy = "null";
-    int held = 0, retiring = 0;
+    int held = 0, retiring = 0, code = 0, http = 0;
+    immivio::PlaybackFailure cause;
+    const bool failed = render_failed.load();
     double layer_aspect = 1.0;
     std::string layer_stereo;
     {
@@ -1876,6 +2268,9 @@ struct Source final {
       snapshot = details;
       state_copy = state;
       error_copy = error;
+      cause = diagnosis;
+      code = failure_code;
+      http = failure_http_status;
       layer_aspect = pixel_aspect;
       layer_stereo = stereo_mode;
     }
@@ -1893,6 +2288,8 @@ struct Source final {
         retiring += slot.phase == Phase::retiring;
       }
     }
+    const auto issue =
+        immivio::published_failure(cause.reason, cause.stage, failed, render_error_copy);
     std::string trace = "null";
     bool trace_drained = true;
 #ifndef NDEBUG
@@ -1918,6 +2315,18 @@ struct Source final {
     return "{" + layer + "\"backend\":\"Android_libmpv\",\"state\":" + quote(state_copy) +
            ",\"error\":" + quote(error_copy) + ",\"render_error\":" + quote(render_error_copy) +
 
+           ",\"failure_reason\":" + quote(issue.reason) +
+           ",\"failure_stage\":" + quote(issue.stage) +
+           ",\"failure_detail\":" + quote(cause.detail) + ",\"mpv_code\":" + std::to_string(code) +
+           ",\"http_status\":" + std::to_string(http) +
+           ",\"server_busy\":" + (server_busy.load() ? "true" : "false") +
+           ",\"close_wait\":" + close_wait() +
+           ",\"layer_software_fallback\":" + (software_fallback.load() ? "true" : "false") +
+           ",\"network_interleave_suspect\":" + (interleave_suspect.load() ? "true" : "false") +
+           ",\"network_cache_mib\":" + std::to_string(network_cache_mib) +
+           ",\"frame_steps\":" + std::to_string(frame_steps.load()) +
+           ",\"decoder_exports\":" + std::to_string(decoder_exports.load()) +
+           ",\"superseded_decoder_images\":" + std::to_string(superseded_images.load()) +
            ",\"done\":" + (done.load() ? "true" : "false") +
            ",\"render_failed\":" + (render_failed.load() ? "true" : "false") +
            ",\"closing\":" + (closing.load() ? "true" : "false") +
@@ -2000,10 +2409,42 @@ void error(JNIEnv *env, const std::exception &failure) {
 }
 } // namespace
 
-extern "C" JNIEXPORT jlong JNICALL Java_org_vrpassthroughplayer_plugin_MpvSourceNative_create(
+// Alternating location/title; locations follow the same rules as the video
+// itself.
+static Companions read_extra_tracks(JNIEnv *env, jobjectArray files) {
+  std::vector<std::pair<std::string, std::string>> extra;
+  const jsize items = files ? env->GetArrayLength(files) : 0;
+  require(items % 2 == 0 && items <= 16, "MPV extra track list must be location/title pairs");
+  for (jsize i = 0; i < items; i += 2) {
+    std::array<std::string, 2> pair;
+    for (int k = 0; k < 2; ++k) {
+      auto *item = static_cast<jstring>(env->GetObjectArrayElement(files, i + k));
+      require(item != nullptr, "MPV extra track entry missing");
+      const char *chars = env->GetStringUTFChars(item, nullptr);
+      require(chars != nullptr, "MPV extra track text unavailable");
+      pair[k] = chars;
+      env->ReleaseStringUTFChars(item, chars);
+      env->DeleteLocalRef(item);
+    }
+    const auto &where = pair[0];
+    const bool ok = (!where.empty() && where.front() == '/') ||
+                    (where.rfind("fd://", 0) == 0 && where.size() > 5 &&
+                     where.find_first_not_of("0123456789", 5) == std::string::npos) ||
+                    ((where.rfind("http://", 0) == 0 || where.rfind("https://", 0) == 0) &&
+                     where.find_first_of(" \r\n") == std::string::npos);
+    require(ok, "MPV extra track requires a local path, owned descriptor "
+                "or HTTP URL");
+    extra.emplace_back(pair[0], pair[1]);
+  }
+  return extra;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_createWithOptions(
     JNIEnv *env, jclass, jobject context, jstring path, jint start, jboolean hardware,
     jboolean audio, jint max_width, jobjectArray audio_files, jobjectArray subtitle_files,
-    jboolean exact_start, jobject output_surface) {
+    jboolean exact_start, jobject output_surface, jstring tls_ca_file, jint network_cache_mib,
+    jboolean silent) {
   try {
     require(path && start >= 0, "Invalid MPV local source request");
     quest_mpv_initialize_android(env, context);
@@ -2020,39 +2461,19 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_vrpassthroughplayer_plugin_MpvSource
                          file.find_first_of(" \r\n") == std::string::npos;
     require(local || descriptor || network,
             "MPV source requires a local path, owned descriptor or HTTP media URL");
+    require(immivio::valid_network_cache(network_cache_mib), "MPV network cache out of range");
     require(max_width >= 0 && max_width <= 8192, "MPV output width cap out of range");
-    // Alternating location/title; locations follow the same rules as the video
-    // itself.
-    auto read_tracks = [env](jobjectArray files) {
-      std::vector<std::pair<std::string, std::string>> extra;
-      const jsize items = files ? env->GetArrayLength(files) : 0;
-      require(items % 2 == 0 && items <= 16, "MPV extra track list must be location/title pairs");
-      for (jsize i = 0; i < items; i += 2) {
-        std::array<std::string, 2> pair;
-        for (int k = 0; k < 2; ++k) {
-          auto *item = static_cast<jstring>(env->GetObjectArrayElement(files, i + k));
-          require(item != nullptr, "MPV extra track entry missing");
-          const char *chars = env->GetStringUTFChars(item, nullptr);
-          require(chars != nullptr, "MPV extra track text unavailable");
-          pair[k] = chars;
-          env->ReleaseStringUTFChars(item, chars);
-          env->DeleteLocalRef(item);
-        }
-        const auto &where = pair[0];
-        const bool ok = (!where.empty() && where.front() == '/') ||
-                        (where.rfind("fd://", 0) == 0 && where.size() > 5 &&
-                         where.find_first_not_of("0123456789", 5) == std::string::npos) ||
-                        ((where.rfind("http://", 0) == 0 || where.rfind("https://", 0) == 0) &&
-                         where.find_first_of(" \r\n") == std::string::npos);
-        require(ok, "MPV extra track requires a local path, owned descriptor "
-                    "or HTTP URL");
-        extra.emplace_back(pair[0], pair[1]);
-      }
-      return extra;
-    };
-    auto source = std::make_shared<Source>(file, hardware == JNI_TRUE, audio == JNI_TRUE, start,
-                                           read_tracks(audio_files), read_tracks(subtitle_files),
-                                           exact_start == JNI_TRUE);
+    auto source = std::make_shared<Source>(
+        file, hardware == JNI_TRUE, audio == JNI_TRUE, start, read_extra_tracks(env, audio_files),
+        read_extra_tracks(env, subtitle_files), exact_start == JNI_TRUE);
+    source->silent = silent == JNI_TRUE;
+    source->network_cache_mib = network_cache_mib;
+    if (tls_ca_file) {
+      const char *ca = env->GetStringUTFChars(tls_ca_file, nullptr);
+      require(ca != nullptr, "MPV CA file unavailable");
+      source->tls_ca_file = ca;
+      env->ReleaseStringUTFChars(tls_ca_file, ca);
+    }
     if (output_surface)
       source->layer_surface = std::make_unique<GlobalSurface>(env, output_surface);
     source->max_output_width.store(max_width); // before any render; fixed for this source
@@ -2068,6 +2489,15 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_vrpassthroughplayer_plugin_MpvSource
     return 0;
   }
 }
+extern "C" JNIEXPORT jlong JNICALL Java_org_vrpassthroughplayer_plugin_MpvSourceNative_create(
+    JNIEnv *env, jclass type, jobject context, jstring path, jint start, jboolean hardware,
+    jboolean audio, jint max_width, jobjectArray audio_files, jobjectArray subtitle_files,
+    jboolean exact_start, jobject output_surface) {
+  return Java_org_vrpassthroughplayer_plugin_MpvSourceNative_createWithOptions(
+      env, type, context, path, start, hardware, audio, max_width, audio_files, subtitle_files,
+      exact_start, output_surface, nullptr, 256, JNI_FALSE);
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_vrpassthroughplayer_plugin_MpvSourceNative_acquire(JNIEnv *env, jclass, jlong handle) {
   try {
@@ -2226,10 +2656,12 @@ Java_org_vrpassthroughplayer_plugin_MpvSourceNative_setSecondarySubtitle(JNIEnv 
     return 0;
   }
 }
-extern "C" JNIEXPORT jlong JNICALL Java_org_vrpassthroughplayer_plugin_MpvSourceNative_setSync(
-    JNIEnv *env, jclass, jlong handle, jint subtitle_ms, jint audio_ms) {
+extern "C" JNIEXPORT jlong JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_setSyncWithSecondary(
+    JNIEnv *env, jclass, jlong handle, jint subtitle_ms, jint audio_ms, jint secondary_ms) {
   try {
-    if (subtitle_ms < -10000 || subtitle_ms > 10000 || audio_ms < -10000 || audio_ms > 10000)
+    if (secondary_ms < -10000 || secondary_ms > 10000 || subtitle_ms < -10000 ||
+        subtitle_ms > 10000 || audio_ms < -10000 || audio_ms > 10000)
       return 0;
     auto source = find(handle);
     std::lock_guard<std::mutex> lock(source->commands_mutex);
@@ -2237,6 +2669,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_vrpassthroughplayer_plugin_MpvSource
         source->subtitle_requests >= static_cast<uint64_t>(std::numeric_limits<jlong>::max()))
       return 0;
     source->desired_subtitle_ms = subtitle_ms;
+    source->desired_secondary_ms = secondary_ms;
     source->desired_audio_ms = audio_ms;
     source->desired_sync_command = ++source->subtitle_requests;
     source->sync_dirty = true;
@@ -2321,8 +2754,11 @@ Java_org_vrpassthroughplayer_plugin_MpvSourceNative_subtitleStatus(JNIEnv *env, 
     return nullptr;
   }
 }
-extern "C" JNIEXPORT jboolean JNICALL Java_org_vrpassthroughplayer_plugin_MpvSourceNative_seek(
-    JNIEnv *env, jclass, jlong handle, jlong position, jboolean exact) {
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_seekWithOptions(JNIEnv *env, jclass,
+                                                                    jlong handle, jlong position,
+                                                                    jboolean exact,
+                                                                    jboolean forward_keyframe) {
   try {
     require(position >= 0 && position <= std::numeric_limits<int32_t>::max(),
             "MPV seek position out of range");
@@ -2336,6 +2772,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_vrpassthroughplayer_plugin_MpvSou
     source->core_eof.store(false);
     source->pending_seek_ms = position;
     source->pending_seek_exact = exact == JNI_TRUE;
+    source->pending_forward = forward_keyframe == JNI_TRUE;
     source->wake.notify_one();
     return JNI_TRUE;
   } catch (const std::exception &failure) {
@@ -2396,10 +2833,11 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_vrpassthroughplayer_plugin_MpvSou
     JNIEnv *env, jclass, jlong handle, jboolean abandon) {
   try {
     auto source = find(handle);
-    source->closing.store(true);
-    if (abandon == JNI_TRUE)
+    source->request_close();
+    if (abandon == JNI_TRUE) {
       source->abandoned.store(true);
-    source->wake.notify_all();
+      source->wake.notify_all();
+    }
     if (!source->done.load())
       return JNI_FALSE;
     std::lock_guard<std::mutex> lock(registry_mutex);
@@ -2415,8 +2853,7 @@ extern "C" JNIEXPORT void JNICALL Java_org_vrpassthroughplayer_plugin_MpvSourceN
     JNIEnv *env, jclass, jlong handle) {
   try {
     auto source = find(handle);
-    source->closing.store(true);
-    source->wake.notify_all();
+    source->request_close();
   } catch (const std::exception &failure) {
     error(env, failure);
   }
@@ -2447,3 +2884,129 @@ extern "C" JNIEXPORT void
     unsetenv("IMMIVIO_MEDIACODEC_REJECT_HINTS");
 }
 #endif
+
+extern "C" JNIEXPORT jlong JNICALL Java_org_vrpassthroughplayer_plugin_MpvSourceNative_setSync(
+    JNIEnv *env, jclass type, jlong handle, jint subtitle_ms, jint audio_ms) {
+  return Java_org_vrpassthroughplayer_plugin_MpvSourceNative_setSyncWithSecondary(
+      env, type, handle, subtitle_ms, audio_ms, subtitle_ms);
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_org_vrpassthroughplayer_plugin_MpvSourceNative_seek(
+    JNIEnv *env, jclass type, jlong handle, jlong position, jboolean exact) {
+  return Java_org_vrpassthroughplayer_plugin_MpvSourceNative_seekWithOptions(
+      env, type, handle, position, exact, JNI_FALSE);
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_pumpTextSubtitles(JNIEnv *env, jclass,
+                                                                      jlong handle) {
+  try {
+    auto source = find(handle);
+    std::lock_guard<std::mutex> lock(source->commands_mutex);
+    if (source->closing.load())
+      return JNI_FALSE;
+    source->pump_text = true;
+    source->wake.notify_one();
+    return JNI_TRUE;
+  } catch (const std::exception &failure) {
+    error(env, failure);
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_org_vrpassthroughplayer_plugin_MpvSourceNative_setDirect(
+    JNIEnv *env, jclass, jlong handle, jboolean enabled) {
+  try {
+    find(handle)->direct.store(enabled == JNI_TRUE);
+  } catch (const std::exception &failure) {
+    error(env, failure);
+  }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_closeWait(JNIEnv *env, jclass, jlong handle) {
+  try {
+    return env->NewStringUTF(find(handle)->close_wait().c_str());
+  } catch (const std::exception &failure) {
+    error(env, failure);
+    return nullptr;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_setReadHold(JNIEnv *env, jclass, jlong handle,
+                                                                jboolean hold) {
+  try {
+    auto source = find(handle);
+    std::lock_guard<std::mutex> lock(source->commands_mutex);
+    if (source->closing.load())
+      return JNI_FALSE;
+    source->desired_read_hold = hold == JNI_TRUE;
+    source->read_hold_dirty = true;
+    source->wake.notify_one();
+    return JNI_TRUE;
+  } catch (const std::exception &failure) {
+    error(env, failure);
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_addCompanions(JNIEnv *env, jclass, jlong handle,
+                                                                  jobjectArray audio,
+                                                                  jobjectArray captions) {
+  try {
+    auto extra_audio = read_extra_tracks(env, audio);
+    auto extra_captions = read_extra_tracks(env, captions);
+    auto source = find(handle);
+    std::lock_guard<std::mutex> lock(source->commands_mutex);
+    if (source->closing.load() || source->companions_queued ||
+        (!source->audio && !extra_audio.empty()))
+      return JNI_FALSE;
+    source->companions_queued = true;
+    source->pending_audio_files = std::move(extra_audio);
+    source->pending_caption_files = std::move(extra_captions);
+    source->wake.notify_one();
+    return JNI_TRUE;
+  } catch (const std::exception &failure) {
+    error(env, failure);
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jlong JNICALL Java_org_vrpassthroughplayer_plugin_MpvSourceNative_setFileAudio(
+    JNIEnv *env, jclass, jlong handle, jint step, jboolean enhanced) {
+  try {
+    if (!immivio::WhisperAudio::valid(step))
+      return 0;
+    auto source = find(handle);
+    std::lock_guard<std::mutex> lock(source->commands_mutex);
+    if (source->closing.load() || !source->audio)
+      return 0;
+    source->desired_file_step = step;
+    source->desired_whisper = enhanced == JNI_TRUE;
+    source->whisper_dirty = true;
+    source->wake.notify_one();
+    return static_cast<jlong>(++source->whisper_request);
+  } catch (const std::exception &failure) {
+    error(env, failure);
+    return 0;
+  }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_frameStep(JNIEnv *env, jclass, jlong handle) {
+  try {
+    auto source = find(handle);
+    std::lock_guard<std::mutex> lock(source->commands_mutex);
+    const auto epoch = source->last_epoch.load();
+    if (source->closing.load() || source->render_failed.load() || source->core_eof.load() ||
+        source->desired_play || source->stepping_active.load() || source->pending_seek_ms >= 0 ||
+        epoch == 0 || source->epoch_floor.load() > epoch)
+      return JNI_FALSE;
+    source->pending_steps = std::min(source->pending_steps + 1, 8);
+    source->wake.notify_one();
+    return JNI_TRUE;
+  } catch (const std::exception &failure) {
+    error(env, failure);
+    return JNI_FALSE;
+  }
+}

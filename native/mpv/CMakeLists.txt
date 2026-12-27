@@ -33,6 +33,8 @@ target_link_libraries(
   PRIVATE mpv_runtime
           Immivio::MpvHeaders
           avcodec_runtime
+          android
+          mediandk
           log
           EGL
           GLESv3

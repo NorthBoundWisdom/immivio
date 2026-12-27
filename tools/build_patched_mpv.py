@@ -33,6 +33,9 @@ def recipe_inputs(root=ROOT):
             *lock.get("extra_patches", []),
             *lock.get("ffmpeg_patches", []),
             lock["clock_header"],
+            *lock.get("source_headers", {}).values(),
+            *lock.get("api_headers", []),
+            *lock.get("policy_headers", []),
             "third_party/mpv/manifest.json",
         ]
     }
@@ -79,6 +82,7 @@ def main():
     if sys.platform not in ("darwin", "linux"):
         parser.error("This source build supports macOS and Linux Android NDK hosts")
     lock = json.loads(LOCK.read_text())
+    inputs = recipe_inputs()
     sdk = Path(os.environ.get("ANDROID_HOME", str(Path.home() / "Library/Android/sdk")))
     ndk = args.ndk or Path(
         os.environ.get("ANDROID_NDK_HOME", str(sdk / "ndk" / lock["ndk"]))
@@ -173,6 +177,13 @@ def main():
             cwd=work / "ffmpeg",
             check=True,
         )
+    for target, header in lock["source_headers"].items():
+        shutil.copyfile(ROOT / header, work / target)
+    for header in lock["api_headers"]:
+        if digest(work / "mpv/include/mpv" / Path(header).name) != digest(
+            ROOT / header
+        ):
+            raise RuntimeError(f"Client header differs from patched mpv: {header}")
     if digest(work / "mpv/audio/out/immivio_aaudio_clock.h") != digest(
         ROOT / lock["clock_header"]
     ):
@@ -220,9 +231,11 @@ needs_exe_wrapper = true
         setup = (
             "--reconfigure"
             if (destination / "build.ninja").is_file()
-            else "--wipe"
-            if (destination / "meson-private/coredata.dat").is_file()
-            else None
+            else (
+                "--wipe"
+                if (destination / "meson-private/coredata.dat").is_file()
+                else None
+            )
         )
         run(
             [
@@ -288,6 +301,29 @@ needs_exe_wrapper = true
                 "-DENABLE_TESTING=OFF",
                 "-DUSE_SHARED_MBEDTLS_LIBRARY=OFF",
                 "-DUSE_STATIC_MBEDTLS_LIBRARY=ON",
+            ],
+        ),
+        (
+            "curl",
+            [
+                "-DBUILD_SHARED_LIBS=OFF",
+                "-DBUILD_STATIC_LIBS=ON",
+                "-DBUILD_CURL_EXE=OFF",
+                "-DBUILD_TESTING=OFF",
+                "-DBUILD_LIBCURL_DOCS=OFF",
+                "-DBUILD_MISC_DOCS=OFF",
+                "-DCURL_USE_LIBPSL=OFF",
+                "-DCURL_USE_OPENSSL=OFF",
+                "-DCURL_USE_MBEDTLS=ON",
+                "-DCURL_USE_LIBSSH2=OFF",
+                "-DUSE_LIBIDN2=OFF",
+                "-DUSE_NGHTTP2=OFF",
+                "-DCURL_CA_BUNDLE=none",
+                "-DCURL_CA_PATH=none",
+                f"-DMBEDTLS_INCLUDE_DIR={prefix}/include",
+                f"-DMBEDTLS_LIBRARY={prefix}/lib/libmbedtls.a",
+                f"-DMBEDX509_LIBRARY={prefix}/lib/libmbedx509.a",
+                f"-DMBEDCRYPTO_LIBRARY={prefix}/lib/libmbedcrypto.a",
             ],
         ),
         (
@@ -385,6 +421,7 @@ needs_exe_wrapper = true
             "-Dlibmpv=true",
             "-Db_lundef=true",
             "-Daaudio=enabled",
+            "-Dlibcurl=enabled",
             "-Dgl=enabled",
             "-Degl-android=enabled",
             "-Dplain-gl=enabled",
@@ -418,6 +455,9 @@ needs_exe_wrapper = true
         "mpv_quest_vsync_update",
         "mpv_immivio_surface_released",
         "mpv_quest_get_pgs",
+        "mpv_quest_pump_text_queue",
+        "mpv_quest_text_queue_api_version",
+        "mpv_quest_source_frame_api_version",
     ]:
         if not re.search(r"\b" + symbol + r"$", exports, re.M):
             raise RuntimeError(f"Required public libmpv API missing: {symbol}")
@@ -426,6 +466,8 @@ needs_exe_wrapper = true
         if name != "libmpv.so":
             shutil.copy2(prefix / "lib" / name, output / name)
             run([binary / "llvm-strip", "--strip-unneeded", output / name])
+    if inputs != recipe_inputs():
+        raise RuntimeError("Playback recipe changed during the build")
     receipt = {
         "schema_version": 1,
         "libraries": {
@@ -435,14 +477,15 @@ needs_exe_wrapper = true
             }
             for name in manifest["packaged_libraries"]
         },
-        "inputs": recipe_inputs(),
+        "inputs": inputs,
         "ndk": lock["ndk"],
         "tools": versions,
         "sha256": digest(library),
         "bytes": library.stat().st_size,
     }
     (output / "mpv-build-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
-    verify_output(library)
+    for name in manifest["packaged_libraries"]:
+        verify_output(output / name)
     print(f"Verified patched libmpv: {library}")
 
 

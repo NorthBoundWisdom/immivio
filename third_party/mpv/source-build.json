@@ -79,6 +79,12 @@
       "archive": "libxml2-2.15.4.tar.xz",
       "sha256": "98087fd181d9070724f3fbc65c7377db03038eb92bd882374daff44940138821",
       "url": "https://download.gnome.org/sources/libxml2/2.15/libxml2-2.15.4.tar.xz"
+    },
+    {
+      "name": "curl",
+      "archive": "curl-8.21.0.tar.gz",
+      "sha256": "d9b327997999045a24cda50f3983e69e51c516bd8be6ef9842fc7f99135e33bb",
+      "url": "https://curl.se/download/curl-8.21.0.tar.gz"
     }
   ],
   "patch": "native/mpv/patches/0001-aaudio-clock-and-image-fence.patch",
@@ -88,10 +94,48 @@
   "build_ffmpeg": true,
   "ffmpeg_patches": [
     "native/mpv/patches/0002-ffmpeg-mediacodec-hints.patch",
-    "native/mpv/patches/0005-ffmpeg-mediacodec-recovery.patch"
+    "native/mpv/patches/0005-ffmpeg-mediacodec-recovery.patch",
+    "native/mpv/patches/0011-ffmpeg-mediacodec-frame-rate.patch",
+    "native/mpv/patches/0012-ffmpeg-mediacodec-drain.patch",
+    "native/mpv/patches/0013-ffmpeg-mov-display-order.patch"
   ],
   "extra_patches": [
     "native/mpv/patches/0003-surface-cadence.patch",
-    "native/mpv/patches/0004-pgs-bitmap.patch"
+    "native/mpv/patches/0004-pgs-bitmap.patch",
+    "native/mpv/patches/0006-source-frame.patch",
+    "native/mpv/patches/0007-open-http-status.patch",
+    "native/mpv/patches/0008-hls-loopback-rebase.patch",
+    "native/mpv/patches/0009-audio-layout.patch",
+    "native/mpv/patches/0010-stereo-peak.patch"
+  ],
+  "source_headers": {
+    "mpv/demux/quest_hls_loopback.h": "native/mpv/include/immivio/mpv/hls_loopback.h",
+    "ffmpeg/libavformat/quest_display_order.h": "native/mpv/include/immivio/mpv/display_order.h",
+    "mpv/filters/quest_stereo_peak.h": "native/mpv/include/immivio/mpv/stereo_peak.h"
+  },
+  "api_headers": [
+    "native/mpv/include/mpv/client.h",
+    "native/mpv/include/mpv/quest_frame.h",
+    "native/mpv/include/mpv/quest_subtitle.h",
+    "native/mpv/include/mpv/render.h",
+    "native/mpv/include/mpv/render_gl.h"
+  ],
+  "policy_headers": [
+    "native/mpv/include/immivio/mpv/audio_layout_state.h",
+    "native/mpv/include/immivio/mpv/audio_output_policy.h",
+    "native/mpv/include/immivio/mpv/decoder_memory.h",
+    "native/mpv/include/immivio/mpv/frame_geometry.h",
+    "native/mpv/include/immivio/mpv/json_quote.h",
+    "native/mpv/include/immivio/mpv/late_frames.h",
+    "native/mpv/include/immivio/mpv/network_read_policy.h",
+    "native/mpv/include/immivio/mpv/pgs_bitmap.h",
+    "native/mpv/include/immivio/mpv/playback_failure.h",
+    "native/mpv/include/immivio/mpv/seek_trace.h",
+    "native/mpv/include/immivio/mpv/source_limits.h",
+    "native/mpv/include/immivio/mpv/subtitle_selection.h",
+    "native/mpv/include/immivio/mpv/subtitle_snapshot.h",
+    "native/mpv/include/immivio/mpv/video_output_policy.h",
+    "native/mpv/include/immivio/mpv/whisper_audio.h",
+    "native/render-bridge/src/frame_gpu_timing.h"
   ]
 }

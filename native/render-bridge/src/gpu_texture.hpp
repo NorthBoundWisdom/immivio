@@ -15,7 +15,14 @@ uniform sampler2D source;
 in highp vec2 uv; out vec4 result;
 void main() { result = vec4(texture(source, uv).rgb, 1.0); }
 )";
-// Canonical decoder rows, unlike the Android SurfaceTexture transform above.
+constexpr const char *copy_oes_fragment = R"(#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision highp float;
+uniform samplerExternalOES source;
+uniform vec2 uv_scale;
+in highp vec2 uv; out vec4 result;
+void main() { result = vec4(texture(source, uv * uv_scale).rgb, 1.0); }
+)";
 inline GLuint shader(GLenum kind, const char *source) {
   const GLuint id = glCreateShader(kind);
   glShaderSource(id, 1, &source, nullptr);

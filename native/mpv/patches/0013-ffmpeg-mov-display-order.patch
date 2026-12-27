@@ -1,0 +1,232 @@
+--- a/libavformat/isom.h
++++ b/libavformat/isom.h
+@@ -288,6 +288,8 @@
+ 
+     struct IAMFDemuxContext *iamf;
+     int iamf_stream_offset;
++
++    struct MOVDisplayOrder *display_order; // set when the track lost its display order
+ } MOVStreamContext;
+ 
+ typedef struct HEIFItemRef {
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -53,6 +53,7 @@
+ #include "libavutil/timecode.h"
+ #include "libavutil/uuid.h"
+ #include "libavcodec/ac3tab.h"
++#include "libavcodec/avcodec.h"
+ #include "libavcodec/exif.h"
+ #include "libavcodec/flac.h"
+ #include "libavcodec/hevc/hevc.h"
+@@ -71,6 +72,7 @@
+ #include "libavcodec/get_bits.h"
+ #include "id3v1.h"
+ #include "mov_chan.h"
++#include "quest_display_order.h"
+ #include "replaygain.h"
+ 
+ #if CONFIG_ZLIB
+@@ -10556,6 +10558,119 @@
+     av_freep(index);
+ }
+ 
++// H.264/HEVC tracks without "ctts". See quest_display_order.h.
++typedef struct MOVDisplayOrder {
++    QuestOrder order;
++    AVPacket *held[QUEST_ORDER_HELD]; // same slots as order.held
++    AVCodecParserContext *parser;
++    AVCodecContext *codec;
++} MOVDisplayOrder;
++
++static void mov_display_order_free(MOVDisplayOrder **order)
++{
++    if (!*order)
++        return;
++    for (int i = 0; i < QUEST_ORDER_HELD; i++)
++        av_packet_free(&(*order)->held[i]);
++    av_parser_close((*order)->parser);
++    avcodec_free_context(&(*order)->codec);
++    av_freep(order);
++}
++
++static void mov_display_order_open(AVFormatContext *s, AVStream *st)
++{
++    MOVContext *mov = s->priv_data;
++    MOVStreamContext *sc = st->priv_data;
++    const AVCodecParameters *par = st->codecpar;
++    MOVDisplayOrder *order;
++    int depth;
++
++    if (!sc || sc->display_order || par->codec_type != AVMEDIA_TYPE_VIDEO || sc->ctts_count ||
++        (par->codec_id != AV_CODEC_ID_H264 && par->codec_id != AV_CODEC_ID_HEVC) ||
++        mov->trex_count || mov->frag_index.nb_items || st->disposition & AV_DISPOSITION_ATTACHED_PIC ||
++        ffstream(st)->nb_index_entries < 2)
++        return;
++    depth = quest_order_declared_depth(par->codec_id == AV_CODEC_ID_HEVC, par->extradata, par->extradata_size);
++    if (!depth)
++        return;
++    order = av_mallocz(sizeof(*order));
++    if (!order)
++        return;
++    quest_order_init(&order->order, depth);
++    order->parser = av_parser_init(par->codec_id);
++    order->codec = avcodec_alloc_context3(NULL);
++    if (!order->parser || !order->codec || avcodec_parameters_to_context(order->codec, par) < 0) {
++        mov_display_order_free(&order);
++        return;
++    }
++    order->parser->flags |= PARSER_FLAG_COMPLETE_FRAMES;
++    sc->display_order = order;
++    av_log(s, AV_LOG_INFO, "Immivio display order: stream %d has no composition times, depth %d\n",
++           st->index, depth);
++}
++
++// A seek: the held packets belong to the old place.
++static void mov_display_order_reset(AVFormatContext *s)
++{
++    for (unsigned i = 0; i < s->nb_streams; i++) {
++        AVStream *st = s->streams[i];
++        MOVStreamContext *sc = st->priv_data;
++        MOVDisplayOrder *order = sc ? sc->display_order : NULL;
++        if (!order)
++            continue;
++        quest_order_reset(&order->order);
++        for (int j = 0; j < QUEST_ORDER_HELD; j++)
++            if (order->held[j])
++                av_packet_unref(order->held[j]);
++        // The parser carries the high bits of the picture order count.
++        av_parser_close(order->parser);
++        order->parser = av_parser_init(st->codecpar->codec_id);
++        if (order->parser)
++            order->parser->flags |= PARSER_FLAG_COMPLETE_FRAMES;
++    }
++}
++
++static int mov_display_order_push(MOVDisplayOrder *order, AVPacket *pkt)
++{
++    int slot, key = 0;
++    int32_t poc = QUEST_ORDER_NO_POC;
++
++    if (order->parser) {
++        uint8_t *data;
++        int size;
++        order->parser->output_picture_number = QUEST_ORDER_NO_POC;
++        av_parser_parse2(order->parser, order->codec, &data, &size, pkt->data, pkt->size,
++                         pkt->pts, pkt->dts, pkt->pos);
++        poc = order->parser->output_picture_number;
++        key = order->parser->key_frame == 1;
++    }
++    slot = quest_order_push(&order->order, pkt->dts, pkt->duration, poc, key);
++    if (slot < 0)
++        return AVERROR(EAGAIN);
++    if (!order->held[slot] && !(order->held[slot] = av_packet_alloc()))
++        return AVERROR(ENOMEM);
++    av_packet_move_ref(order->held[slot], pkt);
++    return 0;
++}
++
++// A packet of any such track whose display time is known.
++static int mov_display_order_pop(AVFormatContext *s, AVPacket *pkt)
++{
++    for (unsigned i = 0; i < s->nb_streams; i++) {
++        MOVStreamContext *sc = s->streams[i]->priv_data;
++        MOVDisplayOrder *order = sc ? sc->display_order : NULL;
++        int64_t pts, dts;
++        int slot = order ? quest_order_pop(&order->order, &pts, &dts) : -1;
++        if (slot < 0)
++            continue;
++        av_packet_move_ref(pkt, order->held[slot]);
++        pkt->pts = pts;
++        pkt->dts = dts;
++        return 1;
++    }
++    return 0;
++}
++
+ static void mov_free_stream_context(AVFormatContext *s, AVStream *st)
+ {
+     MOVStreamContext *sc = st->priv_data;
+@@ -10619,6 +10734,7 @@
+         ff_iamf_read_deinit(sc->iamf);
+ #endif
+     av_freep(&sc->iamf);
++    mov_display_order_free(&sc->display_order);
+ }
+ 
+ static int mov_read_close(AVFormatContext *s)
+@@ -11820,6 +11936,9 @@
+     for (i = 0; i < mov->frag_index.nb_items; i++)
+         if (mov->frag_index.item[i].moof_offset <= mov->fragment.moof_offset)
+             mov->frag_index.item[i].headers_read = 1;
++
++    for (i = 0; i < s->nb_streams; i++)
++        mov_display_order_open(s, s->streams[i]);
+ 
+     return 0;
+ }
+@@ -12425,6 +12544,7 @@
+     sample = mov_seek_stream(s, st, sample_time, flags);
+     if (sample < 0)
+         return sample;
++    mov_display_order_reset(s);
+ 
+     if (mc->seek_individually) {
+         /* adjust seek timestamp to found sample timestamp */
+@@ -12463,6 +12583,47 @@
+         }
+     }
+     return 0;
++}
++
++static int mov_read_ordered_packet(AVFormatContext *s, AVPacket *pkt)
++{
++    for (;;) {
++        MOVStreamContext *sc;
++        int ret;
++
++        if (mov_display_order_pop(s, pkt))
++            return 0;
++        ret = mov_read_packet(s, pkt);
++        if (ret == AVERROR_EOF) {
++            for (unsigned i = 0; i < s->nb_streams; i++) {
++                sc = s->streams[i]->priv_data;
++                if (sc && sc->display_order)
++                    quest_order_finish(&sc->display_order->order);
++            }
++            return mov_display_order_pop(s, pkt) ? 0 : ret;
++        }
++        if (ret < 0)
++            return ret;
++        sc = s->streams[pkt->stream_index]->priv_data;
++        if (!sc->display_order)
++            return ret;
++        ret = mov_display_order_push(sc->display_order, pkt);
++        if (ret == AVERROR(EAGAIN)) {
++            // Full: everything held has its time now. Hand the first one out and add this one behind.
++            AVPacket *first = av_packet_alloc();
++            if (first && mov_display_order_pop(s, first))
++                ret = mov_display_order_push(sc->display_order, pkt);
++            if (ret >= 0)
++                av_packet_move_ref(pkt, first);
++            av_packet_free(&first);
++            if (ret >= 0)
++                return ret;
++        }
++        if (ret < 0) {
++            av_packet_unref(pkt);
++            return ret;
++        }
++    }
+ }
+ 
+ #define OFFSET(x) offsetof(MOVContext, x)
+@@ -12538,7 +12699,7 @@
+     .flags_internal = FF_INFMT_FLAG_INIT_CLEANUP,
+     .read_probe     = mov_probe,
+     .read_header    = mov_read_header,
+-    .read_packet    = mov_read_packet,
++    .read_packet    = mov_read_ordered_packet,
+     .read_close     = mov_read_close,
+     .read_seek      = mov_read_seek,
+ };

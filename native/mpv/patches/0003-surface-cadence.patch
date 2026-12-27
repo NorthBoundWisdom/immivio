@@ -1,6 +1,6 @@
 --- a/video/out/vo_mediacodec_embed.c
 +++ b/video/out/vo_mediacodec_embed.c
-@@ -15,18 +15,73 @@
+@@ -15,18 +15,77 @@
   * License along with mpv.  If not, see <http://www.gnu.org/licenses/>.
   */
  
@@ -21,7 +21,7 @@
  #include "video/mp_image.h"
  #include "video/hwdec.h"
  
-+// Quest compositor cadence (Thru3D patch 0006). The compositor shows the surface's newest buffer
++// Quest compositor cadence. The compositor shows the surface's newest buffer
 +// at each latch; releasing near a latch lets wake-up jitter flip frames between one and three
 +// refreshes. The host reports a predicted display time (CLOCK_MONOTONIC ns), the refresh period
 +// and the latch lead; releases then land half a period before a stable latch slot.
@@ -35,6 +35,10 @@
 +// Locked releases, slot resyncs, late releases, releases without cadence data.
 +static _Atomic int64_t quest_vsync_stats[4];
 +static _Atomic uint64_t immivio_surface_released;
++MPV_EXPORT uint64_t mpv_immivio_surface_released(void);
++MPV_EXPORT uint32_t mpv_quest_vsync_api_version(void);
++MPV_EXPORT void mpv_quest_vsync_update(int64_t display_ns, int64_t period_ns, int64_t lead_ns);
++MPV_EXPORT void mpv_quest_vsync_stats(int64_t out[4]);
 +MPV_EXPORT uint64_t mpv_immivio_surface_released(void) { return atomic_load(&immivio_surface_released); }
 +
 +static int64_t quest_monotonic_ns(void)
@@ -74,7 +78,7 @@
  };
  
  static AVBufferRef *create_mediacodec_device_ref(struct vo *vo)
-@@ -65,14 +120,64 @@
+@@ -65,14 +120,69 @@
      return 0;
  }
  
@@ -136,11 +140,16 @@
 +
      AVMediaCodecBuffer *buffer = (AVMediaCodecBuffer *)p->next_image->planes[3];
 -    av_mediacodec_release_buffer(buffer, 1);
-+    if (av_mediacodec_release_buffer(buffer, 1) >= 0) atomic_fetch_add(&immivio_surface_released, 1);
++    // A zero timestamp is invisible to the compositor while paused on frame zero.
++    int result = fabs(p->next_image->pts) <= 0.5e-6
++        ? av_mediacodec_render_buffer_at_time(buffer, 1)
++        : av_mediacodec_release_buffer(buffer, 1);
++    if (result >= 0)
++        atomic_fetch_add(&immivio_surface_released, 1);
      mp_image_unrefp(&p->next_image);
  }
  
-@@ -86,6 +191,9 @@
+@@ -86,6 +196,9 @@
  
      talloc_free(p->next_image);
      p->next_image = mpi;
@@ -150,7 +159,7 @@
      return VO_TRUE;
  }
  
-@@ -101,6 +209,10 @@
+@@ -101,6 +214,10 @@
  
  static int reconfig(struct vo *vo, struct mp_image_params *params)
  {
