@@ -1,20 +1,19 @@
 package org.vrpassthroughplayer.plugin
 
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.URI
 
 /**
- * Text subtitles beside a network video. Keep discovery separate from media filtering: SRT/ASS
+ * Text subtitles associated with a video. Keep discovery separate from media filtering: SRT/ASS
  * files should become CC tracks, not playable library entries.
  */
 internal object SidecarSubtitles {
-    data class Track(val location: String, val title: String, val identity: String = title)
-
-    private const val automaticTrackLimit = 8
-
-    // .sub is ambiguous: MPV's detected codec decides whether it is text or bitmap.
-    private val extensions = setOf("srt", "ass", "ssa", "vtt", "smi", "sami", "sub")
+    data class Track(
+        val location: String,
+        val title: String,
+        val identity: String = title,
+        val language: String = "",
+    )
 
     fun candidates(names: Collection<String>): List<String> =
         names
@@ -27,10 +26,27 @@ internal object SidecarSubtitles {
     fun supported(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase() in extensions
 
-    fun select(video: String, names: Collection<String>): List<String> =
-        matching(video, names).take(automaticTrackLimit)
+    private const val automaticTrackLimit = 8 // MPV startup accepts eight external tracks.
+    // .sub is ambiguous: MPV's detected codec decides whether it is text or bitmap.
+    private val extensions = setOf("srt", "ass", "ssa", "vtt", "smi", "sami", "sub")
 
-    private fun matching(video: String, names: Collection<String>): List<String> {
+    fun supportedFile(name: String): Boolean =
+        name.length in 1..1024 &&
+            !name.startsWith('.') &&
+            name.none { it == '/' || it == '\\' || it.code < 32 } &&
+            name.substringAfterLast('.', "").lowercase() in extensions
+
+    /** Manual discovery has no basename restriction or automatic-track limit. */
+    fun files(names: Collection<String>): List<String> =
+        names
+            .filter(::supportedFile)
+            .distinct()
+            .sortedWith(compareBy<String> { it.lowercase() }.thenBy { it })
+
+    fun select(video: String, names: Collection<String>): List<String> =
+        ranked(video, names).take(automaticTrackLimit)
+
+    private fun ranked(video: String, names: Collection<String>): List<String> {
         val stem = video.substringBeforeLast('.')
         if (stem.isEmpty()) return emptyList()
         return names
@@ -43,18 +59,26 @@ internal object SidecarSubtitles {
             .sortedWith(
                 compareBy(
                     { !it.substringBeforeLast('.').equals(stem, ignoreCase = true) },
+                    {
+                        when (it.substringAfterLast('.').lowercase()) {
+                            "srt" -> 0
+                            "ass" -> 1
+                            else -> 2
+                        }
+                    },
                     { it.lowercase() },
                 )
             )
     }
 
-    fun forLocal(video: File): List<Track> {
+    fun forLocal(video: File, skip: (Track) -> Boolean = { false }): List<Track> {
         val root = video.parentFile ?: return emptyList()
         fun folder(path: String) = if (path.isEmpty()) root else File(root, path)
         fun withinParent(file: File): Boolean =
             file.canonicalFile == File(file.parentFile!!.canonicalFile, file.name)
         return forDirectoryVideo(
             video.name,
+            skip = skip,
             list = { folder(it).list()?.toList().orEmpty() },
             isDirectory = { parent, name ->
                 val file = File(folder(parent), name)
@@ -78,6 +102,7 @@ internal object SidecarSubtitles {
         video: String,
         list: (String) -> List<String>,
         isDirectory: (String, String) -> Boolean,
+        skip: (Track) -> Boolean = { false },
         open: (String, String) -> Track?,
     ): List<Track> {
         val stem = video.substringBeforeLast('.')
@@ -90,6 +115,7 @@ internal object SidecarSubtitles {
                 if (tracks.size >= automaticTrackLimit) break
                 if (!validEntry(name) || name.lowercase() in titles) continue
                 val track = runCatching { open(parent, name) }.getOrNull() ?: continue
+                if (skip(track)) continue
                 tracks.add(track)
                 titles.add(name.lowercase())
             }
@@ -100,16 +126,18 @@ internal object SidecarSubtitles {
                     .map { it.removeSuffix("/") }
                     .distinct()
                     .filter {
-                        it.equals(name, ignoreCase = true) && isDirectory(parent, it)
+                        it.equals(name, ignoreCase = true) &&
+                            (isDirectory(parent, it) ||
+                                entries.contains("$it/") && isDirectory(parent, "$it/"))
                     }
             return matches.firstOrNull { it == name } ?: matches.singleOrNull()
         }
-        append("", matching(video, root))
+        append("", ranked(video, root))
         if (tracks.size == automaticTrackLimit) return tracks
         runCatching {
             val subs = directory("", root, "Subs") ?: return tracks
             val entries = list(subs)
-            append(subs, matching(video, entries))
+            append(subs, ranked(video, entries))
             if (tracks.size == automaticTrackLimit) return tracks
             val episode = directory(subs, entries, stem) ?: return tracks
             val path = "$subs/$episode"
@@ -141,6 +169,7 @@ internal object SidecarSubtitles {
                         publish(source, "subtitle-$index.${caption.extension}"),
                         caption.title,
                         SubtitleCopies.key("${caption.url.path}:${caption.title}"),
+                        caption.language,
                     )
                 } catch (error: Exception) {
                     source.close()
@@ -165,6 +194,7 @@ internal object SidecarSubtitles {
                         publish(source, "subtitle-$index.${caption.extension}"),
                         caption.title,
                         SubtitleCopies.key("${caption.url.path}:${caption.title}"),
+                        caption.language,
                     )
                 } catch (error: Exception) {
                     source.close()
@@ -193,7 +223,7 @@ internal object SidecarSubtitles {
     private fun download(url: URI): ByteArray {
         var current = url
         repeat(4) {
-            val connection = current.toURL().openConnection() as HttpURLConnection
+            val connection = current.toURL().openMediaConnection()
             connection.connectTimeout = 3000
             connection.readTimeout = 5000
             connection.instanceFollowRedirects = false

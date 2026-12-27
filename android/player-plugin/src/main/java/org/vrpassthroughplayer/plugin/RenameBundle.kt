@@ -3,10 +3,15 @@ package org.vrpassthroughplayer.plugin
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * Same stem plus a dot boundary includes language/clone-voice suffixes without taking episode10.
- */
-internal class RenameBundle(video: String, newStem: String, names: Collection<String>) {
+/** Exact basename matching; an arbitrary extension is preserved byte-for-byte. */
+internal class RenameBundle(
+    fileName: String,
+    newStem: String,
+    names: Collection<String>,
+    includeSameName: Boolean = true,
+    folder: Boolean = false,
+    allowHashAndPercent: Boolean = false,
+) {
     data class Move(val from: String, val to: String)
 
     val moves: List<Move>
@@ -19,54 +24,35 @@ internal class RenameBundle(video: String, newStem: String, names: Collection<St
                 newStem.toByteArray().size <= 200 &&
                 !newStem.startsWith('.') &&
                 !newStem.endsWith('.') &&
-                newStem.none { it < ' ' || it in "/\\:*?\"<>|#%" } &&
-                newStem !in
-                    setOf(
-                        ".",
-                        "..",
-                    )
+                newStem.none {
+                    it < ' ' || it in "/\\:*?\"<>|" || (!allowHashAndPercent && it in "#%")
+                } &&
+                newStem !in setOf(".", "..")
         ) {
             "Invalid file name"
         }
         require(!Regex("(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?").matches(newStem)) {
             "Invalid file name"
         }
-        val stem = video.substringBeforeLast('.')
+        require(folder || MediaKinds.renameableFileName(fileName)) {
+            "Rename unavailable for this source"
+        }
+        val stem = if (folder) fileName else fileName.substringBeforeLast('.')
         require(!stem.equals(newStem, true)) { "Name is unchanged" }
-        val extensions =
-            setOf(
-                "srt",
-                "ass",
-                "ssa",
-                "vtt",
-                "smi",
-                "sami",
-                "sub",
-                "idx",
-                "m4a",
-                "aac",
-                "mp3",
-                "flac",
-                "wav",
-                "ogg",
-                "opus",
-                "ac3",
-                "eac3",
-                "dts",
-            )
         val companions =
-            names
-                .filter {
-                    it != video &&
-                        it.startsWith(
-                            "$stem.",
-                            true,
-                        ) &&
-                        it.substringAfterLast('.').lowercase() in extensions
-                }
-                .sorted()
+            if (folder || !includeSameName || MediaKinds.fileNameKind(fileName) != "video")
+                emptyList()
+            else
+                names
+                    .filter {
+                        it != fileName &&
+                            it.contains('.') &&
+                            it.substringBeforeLast('.').equals(stem, true)
+                    }
+                    .sorted()
         require(companions.size <= 64) { "Too many companion files" }
-        moves = (listOf(video) + companions).map { Move(it, newStem + it.substring(stem.length)) }
+        moves =
+            (listOf(fileName) + companions).map { Move(it, newStem + it.substring(stem.length)) }
         val existing = names.map { it.lowercase(java.util.Locale.ROOT) }.toSet()
         require(
             moves.all { it.to.lowercase(java.util.Locale.ROOT) !in existing } &&
@@ -78,20 +64,13 @@ internal class RenameBundle(video: String, newStem: String, names: Collection<St
 
     fun preview() =
         JSONArray().apply {
-            moves.forEach {
-                put(JSONObject().put("from", it.from).put("to", it.to))
-            }
+            moves.forEach { put(JSONObject().put("from", it.from).put("to", it.to)) }
         }
 
     fun fingerprint(stats: (String) -> Pair<Long, Long>): String {
         val records = moves.map {
             val info = stats(it.from)
-            DeleteTree.Entry(
-                it.from + "→" + it.to,
-                false,
-                info.first,
-                info.second,
-            )
+            DeleteTree.Entry(it.from + "→" + it.to, false, info.first, info.second)
         }
         return DeleteTree(records).fingerprint
     }
@@ -147,9 +126,7 @@ internal class RenameBundle(video: String, newStem: String, names: Collection<St
                 .put(
                     "unknown_moves",
                     JSONArray().apply {
-                        unknown.forEach {
-                            put(JSONObject().put("from", it.from).put("to", it.to))
-                        }
+                        unknown.forEach { put(JSONObject().put("from", it.from).put("to", it.to)) }
                     },
                 )
                 .put(

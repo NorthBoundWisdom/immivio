@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import java.io.File
-import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
@@ -32,6 +31,7 @@ internal object MediaServerStore {
                     a.optString("provider", "stash"),
                     a.optString("user_id"),
                     a.optString("username"),
+                    a.optString("client"),
                 )
             }
         }
@@ -50,7 +50,8 @@ internal object MediaServerStore {
 
     @Synchronized
     fun remove(context: Context, id: String) {
-        mediaRequire(id.matches(Regex("[A-Za-z0-9-]{1,64}")))
+        mediaRequire(MediaLibraryUri.validItemId(id))
+        val stem = MediaLibraryUri.fileStem(id)
         get(context, id)
         store(context)
             .save(
@@ -193,6 +194,21 @@ internal class MediaServerLibrary(
                                     val client = mediaClient(account, http)
                                     when (req.optString("action")) {
                                         "home" -> client.home(req)
+                                        "home_latest" ->
+                                            (client as? EmbyClient
+                                                    ?: throw MediaServerFailure(
+                                                        "Server query unsupported"
+                                                    ))
+                                                .homeLatest()
+                                        "home_resume" ->
+                                            (client as? EmbyClient
+                                                    ?: throw MediaServerFailure(
+                                                        "Server query unsupported"
+                                                    ))
+                                                .homeResume()
+                                        "preview" -> client.preview(req)
+                                        "folder_artwork" ->
+                                            client.folderArtwork(req.getString("scene_id"))
                                         "favorite" -> client.favorite(req)
                                         "browse" -> client.browse(req)
                                         "candidates" -> client.candidates(req)
@@ -263,13 +279,14 @@ internal class MediaServerLibrary(
         id: String,
         artwork: JSONObject?,
     ): JSONObject {
-        mediaRequire(id.matches(Regex("[A-Za-z0-9-]{1,64}")))
+        mediaRequire(MediaLibraryUri.validItemId(id))
+        val stem = MediaLibraryUri.fileStem(id)
         val directory = File(app.cacheDir, "media-servers/${account.id}").apply { mkdirs() }
-        val file = File(directory, "$id.jpg")
+        val file = File(directory, "$stem.jpg")
         if (!file.isFile || System.currentTimeMillis() - file.lastModified() > 86400000) {
             val bitmap = runCatching {
                 decodeCover(
-                    http.bytes(
+                    http.picture(
                         if (artwork == null) client.cover(id) else client.cover(id, artwork),
                         8 * 1024 * 1024,
                     )
@@ -289,7 +306,7 @@ internal class MediaServerLibrary(
                         client.coverFallback(id) ?: throw MediaServerFailure("Cover unavailable")
                     decodeCover(http.bytes(fallback.uri, 16 * 1024 * 1024), fallback)
                 }
-            val temporary = File(directory, "$id.${UUID.randomUUID()}.tmp")
+            val temporary = File(directory, "$stem.${UUID.randomUUID()}.tmp")
             try {
                 temporary.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }
                 synchronized(MediaServerStore) {
@@ -363,12 +380,141 @@ internal class MediaServerLibrary(
         }
     }
 
+    /** Films this run has opened: a server that now refuses one is refusing for the moment. */
+    private val opened =
+        object : LinkedHashMap<String, Unit>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?) =
+                size > 32
+        }
+    /** Milliseconds before asking a refusing server again; tests shorten them. */
+    internal var askAgainMs = longArrayOf(1000, 2000)
+
+    private fun original(
+        account: MediaServerAccount,
+        http: MediaServerHttp,
+        uri: String,
+        scene: String,
+        sourceId: String,
+    ): MediaStreamLink {
+        reporter.awaitStopped(account.id, 500)
+        for ((attempt, wait) in askAgainMs.withIndex()) {
+            try {
+                return mediaClient(account, http).stream(scene, sourceId)
+            } catch (error: MediaServerFailure) {
+                val played = synchronized(opened) { opened.containsKey(uri) }
+                if (error.code != NO_ORIGINAL || closed || !(played || tooManyStreams(error)))
+                    throw error
+                reporter.yieldStream(account.id)
+                reporter.awaitStopped(account.id, 2000)
+                Thread.sleep(wait)
+                mediaRequire(!closed, "Request cancelled")
+            }
+        }
+        return mediaClient(account, http).stream(scene, sourceId)
+    }
+
     fun playable(uri: String): String {
-        val (server, scene) = MediaLibraryUri.parse(uri)
+        val (server, scene, sourceId) = MediaLibraryUri.identity(uri)
         val account = getAccount(server)
+        var request = "metadata"
+        var refusal = ""
+        var remoteHost = ""
+        var remoteFailure: MediaServerFailure? = null
         val source =
-            HttpRangeStreamSource(account) { http ->
-                mediaClient(account, http).stream(scene, MediaLibraryUri.sourceId(uri))
+            try {
+                HttpRangeStreamSource(
+                    account,
+                    serverVideo = true,
+                    remoteFailed = {
+                        remoteFailure = it
+                        request = "server_original_range"
+                    },
+                ) { http ->
+                    original(account, http, uri, scene, sourceId).also { link ->
+                        request =
+                            if (link.remote) "remote_original_range" else "server_original_range"
+                        remoteHost =
+                            if (link.remote) MediaServerConnectTrace.hostKind(link.url.host) else ""
+                        refusal = link.refusal
+                    }
+                }
+            } catch (error: MediaServerFailure) {
+                val remote = request == "remote_original_range" || remoteFailure != null
+                // The server's own redirect to a storage host that could not be reached.
+                val redirected =
+                    error.redirectHost.isNotEmpty() && error.transportError.isNotEmpty()
+                // The server itself gave no HTTP answer: say how, so the report is not "no specific
+                // cause".
+                val unanswered =
+                    !redirected && error.httpStatus == 0 && error.transportError.isNotEmpty()
+                // the address answered, but not with a byte range (see [rangeAnswer]).
+                val rangeless = error.code == "Server does not support seeking"
+                val refused =
+                    if (error.code == NO_ORIGINAL)
+                        streamRefusalWords.matchEntire(error.serverDetail)
+                    else null
+                if (
+                    error.httpStatus != 404 &&
+                        refusal.isEmpty() &&
+                        !remote &&
+                        !redirected &&
+                        !unanswered &&
+                        !rangeless &&
+                        refused == null
+                )
+                    throw error
+                // Only fixed labels and flags leave the account scope in playback diagnostics.
+                // A redirect that lands on 404 points at a rewriting proxy or a storage link, not
+                // the item.
+                val context =
+                    JSONObject()
+                        .put("provider", account.provider)
+                        .put("request", request)
+                        .put("redirect", error.redirect.ifEmpty { "unknown" })
+                        .put("explicit_version", sourceId.isNotEmpty())
+                if (refusal.isNotEmpty()) context.put("remote_address", refusal)
+                if (rangeless && rangeAnswer.matches(error.serverDetail))
+                    context.put("range_answer", error.serverDetail)
+                if (refused != null)
+                    context
+                        .put("stream_error", refused.groupValues[1])
+                        .put("stream_sources", refused.groupValues[2].toInt())
+                        .put("stream_excluded", refused.groupValues[3])
+                if (redirected)
+                    context
+                        .put("redirect_host", error.redirectHost)
+                        .put(
+                            "redirect_transport",
+                            MediaServerConnectTrace.transportCategory(error.transportError)
+                                .ifEmpty { "other" },
+                        )
+                        .put("redirect_exception", error.transportError.take(64))
+                if (unanswered && !remote)
+                    context
+                        .put(
+                            "server_transport",
+                            MediaServerConnectTrace.transportCategory(error.transportError),
+                        )
+                        .put("server_exception", error.transportError.take(64))
+                // A source with its own address: the kind of host and how reaching it failed, never
+                // the address.
+                if (remote) {
+                    context.put("remote_host", remoteHost.ifEmpty { "unknown" })
+                    val direct = remoteFailure ?: error
+                    MediaServerConnectTrace.transportCategory(direct.transportError)
+                        .takeIf { it.isNotEmpty() }
+                        ?.let {
+                            context
+                                .put("remote_transport", it)
+                                .put("remote_exception", direct.transportError.take(64))
+                        }
+                    if (direct.httpStatus > 0) context.put("remote_http_status", direct.httpStatus)
+                    context.put("via_server", remoteFailure != null)
+                }
+                runCatching { java.net.URI(account.base).rawPath.orEmpty().trim('/').isNotEmpty() }
+                    .onSuccess { context.put("has_base_path", it) }
+                val failure = PlaybackFailure.from(error, "resolving").copy(mediaServer = context)
+                throw PlaybackFailureException(failure, error)
             }
         try {
             synchronized(MediaServerStore) {
@@ -376,6 +522,7 @@ internal class MediaServerLibrary(
                 val local = streams()
                 val url = local.publish(source, "video")
                 leases[url] = server to local
+                synchronized(opened) { opened[uri] = Unit }
                 playback[uri] = Playback(account, scene, source.original(), url)
                 return url
             }
@@ -398,7 +545,7 @@ internal class MediaServerLibrary(
         return MediaServerHttp(selected.account).use { http ->
             mediaClient(selected.account, http)
                 .audio(selected.scene, selected.stream)
-                .take(4)
+                .take(32)
                 .mapNotNull { audio ->
                     runCatching {
                         var initial = true
@@ -507,3 +654,27 @@ internal class MediaServerLibrary(
         }
     }
 }
+
+private val rangeAnswer =
+    Regex("status=[0-9]{3} accept_ranges=(absent|bytes|none|other) length=(known|unknown)")
+private val streamRefusalWords =
+    Regex("error=([A-Za-z]{1,40}) sources=([0-9]{1,3}) excluded=([a-z_]{1,32})")
+
+/**
+ * Why a listed picture could not be had, for the diagnostic log: each address tried, in fixed words
+ * and numbers, never the address itself.
+ */
+internal fun coverRefusal(error: Throwable): String =
+    (listOf(error) + error.suppressed).take(3).joinToString(" ") {
+        val failure = it as? MediaServerFailure
+        when {
+            failure == null -> if (it is java.io.IOException) "read" else "other"
+            failure.redirectHost.isNotEmpty() -> "redirect_" + failure.redirectHost
+            failure.httpStatus > 0 -> "http_" + failure.httpStatus
+            failure.transportError.isNotEmpty() ->
+                MediaServerConnectTrace.transportCategory(failure.transportError).lowercase()
+            failure.code == "Server response too large" || failure.code == "Cover too large" ->
+                "too_large"
+            else -> "unreadable"
+        }
+    }

@@ -6,7 +6,7 @@ import java.nio.file.LinkOption
 
 internal object MediaDeletePolicy {
     fun local(file: File, roots: List<File>, folder: Boolean = false): File {
-        require(file.isAbsolute && (folder || MediaKinds.supported(file.name))) {
+        require(file.isAbsolute && (folder || MediaKinds.listedFileName(file.name))) {
             "File deletion unavailable for this source"
         }
         val path = file.toPath().normalize()
@@ -34,7 +34,7 @@ internal object MediaDeletePolicy {
 
     fun regular(file: File) = Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS)
 
-    fun smbPath(path: String, folder: Boolean = false): String {
+    fun smbPath(path: String, folder: Boolean = false, forRename: Boolean = false): String {
         val parts = path.split('/')
         require(
             parts.size >= 2 &&
@@ -45,9 +45,9 @@ internal object MediaDeletePolicy {
                                 ".",
                                 "..",
                             ) ||
-                        it.any { c -> c in "\\\u0000:?*#%" }
+                        it.any { c -> c in "\\\u0000:*" || (!forRename && c in "?#%") }
                 } &&
-                (folder || MediaKinds.supported(parts.last()))
+                (folder || MediaKinds.listedFileName(parts.last()))
         ) {
             "File deletion unavailable for this source"
         }

@@ -55,16 +55,30 @@ internal object DecoderCapacity {
             width,
             height,
             video.optString("fps").toDoubleOrNull()?.takeIf { it > 0 && it.isFinite() } ?: 0.0,
+            video
+                .optString("profile")
+                .takeIf { it.length <= 32 && it.all { c -> c.isLetterOrDigit() || c in " _.-" } }
+                .orEmpty(),
         )
     }
 
-    data class Stream(val codec: String, val width: Int, val height: Int, val fps: Double) {
+    data class Stream(
+        val codec: String,
+        val width: Int,
+        val height: Int,
+        val fps: Double,
+        val profile: String = "",
+    ) {
+        val hevcRext
+            get() = codec == "hevc" && profile == "Rext"
+
         fun json(): JSONObject =
             JSONObject()
                 .put("codec", codec)
                 .put("width", width)
                 .put("height", height)
                 .put("fps", Math.round(fps * 100) / 100.0)
+                .also { if (profile.isNotEmpty()) it.put("profile", profile) }
     }
 
     /**

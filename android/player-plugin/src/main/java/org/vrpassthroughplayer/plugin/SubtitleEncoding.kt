@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 
-/** Decode bounded copies before MPV sees a text subtitle. Derived from Thru3D 0.16.5 (GPL-3.0). */
+/** Decode once, before either MPV or the independent narration reader sees a file. */
 internal object SubtitleEncoding {
     const val MAX_BYTES = 8 * 1024 * 1024
     val choices =
@@ -82,7 +82,21 @@ internal object SubtitleEncoding {
 
     private fun result(text: String, name: String, auto: Boolean): Result {
         require(usable(text)) { "Invalid subtitle text" }
-        return Result(text.toByteArray(Charsets.UTF_8), name, auto)
+        return Result(withSrtIndex(text).toByteArray(Charsets.UTF_8), name, auto)
+    }
+
+    private val leadingSrtTiming = Regex("^\\s*-?\\d{1,3}:\\d{1,2}:\\d{1,2}[,.]\\d{1,3}\\s*-->")
+
+    /**
+     * FFmpeg only recognises SRT when the first cue starts with a number. Some hand-made files put
+     * a credit cue straight onto a timing line; give it one.
+     */
+    internal fun withSrtIndex(text: String): String {
+        if (!leadingSrtTiming.containsMatchIn(text.take(256))) return text
+        val start = text.indexOfFirst { !it.isWhitespace() }
+        return text.substring(0, start) +
+            (if ("\r\n" in text.take(512)) "0\r\n" else "0\n") +
+            text.substring(start)
     }
 
     fun decode(

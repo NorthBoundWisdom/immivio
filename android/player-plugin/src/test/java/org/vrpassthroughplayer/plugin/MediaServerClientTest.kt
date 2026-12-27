@@ -13,7 +13,12 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class MediaServerClientTest {
-    internal data class Reply(val code: Int = 200, val headers: String = "", val body: ByteArray)
+    internal data class Reply(
+        val code: Int = 200,
+        val headers: String = "",
+        val body: ByteArray,
+        val declaredLength: Int? = body.size,
+    )
 
     internal class Fixture(
         port: Int = 0,
@@ -65,7 +70,7 @@ class MediaServerClientTest {
                             runCatching {
                                 peer.getOutputStream().apply {
                                     write(
-                                        ("HTTP/1.1 ${response.code} Test\r\nContent-Length: ${response.body.size}\r\nConnection: close\r\n${response.headers}\r\n")
+                                        ("HTTP/1.1 ${response.code} Test\r\n${response.declaredLength?.let {"Content-Length: $it\r\n"}.orEmpty()}Connection: close\r\n${response.headers}\r\n")
                                             .toByteArray()
                                     )
                                     write(response.body)
@@ -387,7 +392,12 @@ class MediaServerClientTest {
                     "provider authorization scheme",
                 )
                 verify(authorization.contains("DeviceId=\"device\""), "stable device identity")
-                if (path.endsWith("/Users/AuthenticateByName")) {
+                if (
+                    path.endsWith("/Users/AuthenticateByName") ||
+                        (path.endsWith("/System/Info/Public") &&
+                            !authorization.contains("Token=") &&
+                            headers["x-emby-token"] == null)
+                ) {
                     verify(!authorization.contains("Token="), "token sent on login")
                 } else if (provider == "jellyfin") {
                     verify(headers["x-emby-token"] == null, "legacy Jellyfin token header")
@@ -872,7 +882,7 @@ class MediaServerClientTest {
                             val audio = library.sidecarAudio(uri)
                             assertEquals(provider, 1, audio.size)
                             if (audio.isNotEmpty()) {
-                                assertEquals(SidecarAudio.CLONE_TITLE, audio.single().title)
+                                assertEquals("film.si.mix.m4a", audio.single().title)
                                 assertArrayEquals(
                                     mix,
                                     URI(audio.single().location).toURL().readBytes(),
@@ -980,5 +990,551 @@ class MediaServerClientTest {
                     }
                 }
             }
+    }
+
+    @Test
+    fun bodyStoppedMidwayReadsAsWaitingOnTheServer() {
+        val bytes = ByteArray(10) { it.toByte() }
+        val go = java.util.concurrent.CountDownLatch(1)
+        val server = ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val pool = Executors.newCachedThreadPool { Thread(it).apply { isDaemon = true } }
+        pool.execute {
+            while (!server.isClosed) {
+                val peer =
+                    try {
+                        server.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                pool.execute {
+                    runCatching {
+                        peer.use {
+                            val input = peer.getInputStream()
+                            var range = ""
+                            while (true) {
+                                val line = StringBuilder()
+                                while (true) {
+                                    val b = input.read()
+                                    if (b < 0 || b == 10) break
+                                    line.append(b.toChar())
+                                }
+                                val text = line.toString().trim()
+                                if (text.isEmpty()) break
+                                if (text.lowercase().startsWith("range:"))
+                                    range = text.substringAfter('=')
+                            }
+                            val start = range.substringBefore('-').toInt()
+                            val end = range.substringAfter('-').toIntOrNull() ?: bytes.lastIndex
+                            val out = peer.getOutputStream()
+                            out.write(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $start-$end/${bytes.size}\r\nContent-Length: ${end - start + 1}\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n"
+                                    .toByteArray()
+                            )
+                            out.write(bytes, start, 1)
+                            out.flush()
+                            if (end > start) {
+                                go.await()
+                                out.write(bytes, start + 1, end - start)
+                                out.flush()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            val url = "http://127.0.0.1:${server.localPort}"
+            HttpRangeStreamSource(MediaServerAccount("id", "test", url, "fixture-key")) {
+                    MediaStreamLink(URI(url), "identity")
+                }
+                .use { source ->
+                    source.open().use { reader ->
+                        val buffer = ByteArray(10)
+                        assertEquals(
+                            1,
+                            reader.read(2, buffer, 10),
+                        ) // Skips two bytes of a wider range, or starts at 2: either way the body
+                        // then stops.
+                        val rest = pool.submit<Int> { reader.read(3, buffer, 7) }
+                        var seen = emptyMap<String, Long>()
+                        for (attempt in 0 until 200) {
+                            seen = source.readSnapshot()
+                            if (seen["origin_reading"] == 1L) break
+                            Thread.sleep(10)
+                        }
+                        assertEquals(1L, seen["origin_reading"])
+                        assertEquals(0L, seen["origin_waiting"])
+                        go.countDown()
+                        assertTrue(rest.get(5, java.util.concurrent.TimeUnit.SECONDS) > 0)
+                        assertEquals(0L, source.readSnapshot()["origin_reading"])
+                    }
+                }
+        } finally {
+            go.countDown()
+            server.close()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun videoWithoutByteRangesPlaysWholeAndDiscsAndOtherFilesStillRefuse() {
+        val film = ByteArray(50_000) { (it % 251).toByte() }
+        Fixture { _, _, _ -> Reply(200, "Accept-Ranges: none\r\n", film) }
+            .use { fixture ->
+                val a = MediaServerAccount("id", "test", fixture.url, "")
+                fun link(name: String) = MediaStreamLink(URI(fixture.url), "id", basename = name)
+                HttpRangeStreamSource(a, serverVideo = true, fallbackLog = {}) { link("film.mp4") }
+                    .use { source ->
+                        assertEquals(film.size.toLong(), source.size)
+                        assertTrue(source.wholeFileResponse)
+                        source.open().use { reader ->
+                            val sample = ByteArray(16)
+                            for (offset in
+                                listOf(
+                                    0,
+                                    40_000,
+                                    100,
+                                )) { // From the start, then past the part before a seek.
+                                val count = reader.read(offset.toLong(), sample, sample.size)
+                                assertTrue(count > 0)
+                                assertArrayEquals(
+                                    film.copyOfRange(offset, offset + count),
+                                    sample.copyOf(count),
+                                )
+                            }
+                        }
+                    }
+                // A disc image and everything that is not a video are read all over the file:
+                // refused, and why is recorded.
+                for (open in
+                    listOf<() -> HttpRangeStreamSource>(
+                        {
+                            HttpRangeStreamSource(a, serverVideo = true, fallbackLog = {}) {
+                                link("film.iso")
+                            }
+                        },
+                        { HttpRangeStreamSource(a, fallbackLog = {}) { link("comic.cbz") } },
+                    )) {
+                    val error = assertThrows(MediaServerFailure::class.java) { open().close() }
+                    assertEquals("Server does not support seeking", error.code)
+                    assertEquals("status=200 accept_ranges=none length=known", error.serverDetail)
+                }
+            }
+    }
+
+    @Test
+    fun remoteAddressWithoutByteRangesIsReadThroughTheServerWhenThatHasThem() {
+        val film = ByteArray(50_000) { (it % 251).toByte() }
+        for (serverAnswer in listOf("ranges", "placeholder", "whole", "missing")) {
+            val failed = AtomicInteger()
+            Fixture { request, headers, _ ->
+                val range = headers["range"].orEmpty().removePrefix("bytes=").split('-')
+                val start = range[0].toIntOrNull() ?: 0
+                val end = range.getOrNull(1)?.toIntOrNull() ?: film.lastIndex
+                when {
+                    request.contains("/remote") || serverAnswer == "whole" -> Reply(200, "", film)
+                    serverAnswer == "ranges" ->
+                        Reply(
+                            206,
+                            "Content-Range: bytes $start-$end/${film.size}\r\n",
+                            film.copyOfRange(start, end + 1),
+                        )
+                    serverAnswer == "placeholder" ->
+                        Reply(206, "Content-Range: bytes 0-0/1\r\n", byteArrayOf(1))
+                    else -> Reply(404, "", ByteArray(0))
+                }
+            }
+                .use { fixture ->
+                    val a = MediaServerAccount("id", "test", fixture.url, "")
+                    HttpRangeStreamSource(
+                            a,
+                            serverVideo = true,
+                            remoteFailed = { failed.incrementAndGet() },
+                            fallbackLog = {},
+                        ) {
+                            MediaStreamLink(
+                                URI(fixture.url + "/remote"),
+                                "id",
+                                remote = true,
+                                basename = "film.mkv",
+                                server =
+                                    MediaStreamLink(
+                                        URI(fixture.url + "/server"),
+                                        "id",
+                                        basename = "film.mkv",
+                                    ),
+                            )
+                        }
+                        .use { source ->
+                            assertEquals(serverAnswer, film.size.toLong(), source.size)
+                            assertEquals(
+                                serverAnswer,
+                                serverAnswer != "ranges",
+                                source.wholeFileResponse,
+                            )
+                            assertEquals(
+                                serverAnswer,
+                                serverAnswer == "ranges",
+                                !source.original().remote,
+                            )
+                            assertEquals(1, failed.get())
+                            source.open().use { reader ->
+                                val sample = ByteArray(16)
+                                val count = reader.read(30_000, sample, sample.size)
+                                assertArrayEquals(
+                                    serverAnswer,
+                                    film.copyOfRange(30_000, 30_000 + count),
+                                    sample.copyOf(count),
+                                )
+                            }
+                        }
+                }
+        }
+    }
+
+    @Test
+    fun fileLabelledAsTextPlaysAndRefusedPageNamesItsType() {
+        // fnOS log a valid ranged answer was refused for its type alone.
+        for (type in listOf("text/vnd.trolltech.linguist", "text/plain; charset=utf-8")) {
+            Fixture { _, _, _ ->
+                Reply(
+                    206,
+                    "Content-Range: bytes 0-0/10\r\nContent-Type: $type\r\n",
+                    byteArrayOf(1),
+                )
+            }
+                .use { fixture ->
+                    val a = MediaServerAccount("id", "test", fixture.url, "")
+                    HttpRangeStreamSource(a) { MediaStreamLink(URI(fixture.url), "id") }
+                        .use { assertEquals(10L, it.size) }
+                }
+        }
+        Fixture { _, _, _ ->
+            Reply(
+                206,
+                "Content-Range: bytes 0-0/10\r\nContent-Type: Text/HTML; charset=utf-8\r\n",
+                byteArrayOf(1),
+            )
+        }
+            .use { fixture ->
+                val a = MediaServerAccount("id", "test", fixture.url, "")
+                val error =
+                    assertThrows(MediaServerFailure::class.java) {
+                        HttpRangeStreamSource(a) { MediaStreamLink(URI(fixture.url), "id") }
+                    }
+                assertEquals("text/html", error.mediaType)
+                val failure = PlaybackFailure.from(error, "resolving")
+                assertEquals("not_media", failure.reason)
+                assertEquals("Invalid media response, Content-Type text/html", failure.detail)
+            }
+    }
+
+    @Test
+    fun capturedFileRetriesAnInconsistentSingleByteProbeAndValidatesTheRetry() {
+        val bytes = ByteArray(2048) { (it % 251).toByte() }
+        for (validRetry in listOf(true, false)) {
+            val requests = java.util.concurrent.CopyOnWriteArrayList<String>()
+            Fixture { _, headers, _ ->
+                val range = headers.getValue("range")
+                requests.add(range)
+                val (start, end) = range.removePrefix("bytes=").split('-').map(String::toInt)
+                val bad = end == 0 || !validRetry
+                val body = if (bad) bytes else bytes.copyOfRange(start, end + 1)
+                Reply(206, "Content-Range: bytes $start-$end/${bytes.size}\r\n", body)
+            }
+                .use { fixture ->
+                    fun source() =
+                        HttpRangeStreamSource(
+                            MediaServerAccount("web-video", "Video", fixture.url, ""),
+                            retryInvalidProbe = true,
+                        ) {
+                            MediaStreamLink(URI(fixture.url), "file", remote = true)
+                        }
+                    if (validRetry) {
+                        source().boundedRanges(8).use { current ->
+                            assertEquals(bytes.size.toLong(), current.size)
+                            current.open().use { reader ->
+                                val buffer = ByteArray(8)
+                                assertEquals(buffer.size, reader.read(1200L, buffer, buffer.size))
+                                assertArrayEquals(bytes.copyOfRange(1200, 1208), buffer)
+                            }
+                        }
+                        assertEquals(
+                            listOf("bytes=0-0", "bytes=0-1023", "bytes=1200-1207"),
+                            requests.toList(),
+                        )
+                    } else {
+                        assertEquals(
+                            "Invalid byte range",
+                            assertThrows(MediaServerFailure::class.java) { source() }.code,
+                        )
+                        assertEquals(listOf("bytes=0-0", "bytes=0-1023"), requests.toList())
+                    }
+                }
+        }
+    }
+
+    @Test
+    fun xbvrSceneWhoseWidestFileIsGoneOpensItsNextCopy() {
+        val asked = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        fun scene(vararg files: Pair<Int, Int>) =
+            JSONObject()
+                .put("id", 7)
+                .put(
+                    "file",
+                    org.json.JSONArray(
+                        files.map { (id, width) ->
+                            JSONObject()
+                                .put("id", id)
+                                .put("type", "video")
+                                .put("filename", "film$id.mp4")
+                                .put("video_width", width)
+                                .put("size", 100)
+                        }
+                    ),
+                )
+                .toString()
+        var body = scene(12 to 8192, 13 to 4096, 14 to 1920)
+        var gone = setOf("/api/dms/file/12")
+        Fixture { request, _, _ ->
+            val path = request.substringAfter(' ').substringBefore(' ').substringBefore('?')
+            if (path.startsWith("/api/dms/file/")) {
+                asked.add(path)
+                if (path in gone) Reply(404, body = byteArrayOf())
+                else Reply(206, body = byteArrayOf(0))
+            } else Reply(body = body.toByteArray())
+        }
+            .use { fixture ->
+                val a = MediaServerAccount("xbvr-test", "XBVR", fixture.url, "", "xbvr")
+                MediaServerHttp(a).use { http ->
+                    val client = mediaClient(a, http)
+                    // the listed 8K file answers 404; the 4K copy is opened instead.
+                    assertEquals("/api/dms/file/13", client.stream("7").url.path)
+                    assertEquals(listOf("/api/dms/file/12", "/api/dms/file/13"), asked.toList())
+                    // Every copy gone: the widest is kept so the report names the 404.
+                    asked.clear()
+                    gone = setOf("/api/dms/file/12", "/api/dms/file/13", "/api/dms/file/14")
+                    assertEquals("/api/dms/file/12", client.stream("7").url.path)
+                    // A scene with one file is not asked ahead of playback.
+                    asked.clear()
+                    body = scene(12 to 8192)
+                    assertEquals("/api/dms/file/12", client.stream("7").url.path)
+                    assertTrue(asked.isEmpty())
+                }
+            }
+    }
+
+    private fun stallingServer(
+        stalls: Int,
+        requests: java.util.concurrent.atomic.AtomicInteger,
+        body: (java.net.ServerSocket) -> Unit,
+    ) {
+        val bytes = ByteArray(10) { it.toByte() }
+        val server = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val pool = java.util.concurrent.Executors.newCachedThreadPool()
+        val release = java.util.concurrent.CountDownLatch(1)
+        pool.execute {
+            runCatching {
+                while (true) {
+                    val peer = server.accept()
+                    pool.execute {
+                        runCatching {
+                            peer.use {
+                                val reader = peer.getInputStream().bufferedReader()
+                                var start = 0
+                                var end = bytes.size - 1
+                                while (true) {
+                                    val line = reader.readLine() ?: break
+                                    if (line.isEmpty()) break
+                                    Regex("(?i)range: bytes=(\\d+)-(\\d*)").find(line)?.let {
+                                        start = it.groupValues[1].toInt()
+                                        it.groupValues[2].toIntOrNull()?.let { e -> end = e }
+                                    }
+                                }
+                                val probe = start == 0 && end == 0
+                                val number = if (probe) 0 else requests.incrementAndGet()
+                                val out = peer.getOutputStream()
+                                out.write(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $start-$end/${bytes.size}\r\nContent-Length: ${end - start + 1}\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n"
+                                        .toByteArray()
+                                )
+                                out.flush()
+                                if (!probe && number <= stalls) release.await()
+                                out.write(bytes, start, end - start + 1)
+                                out.flush()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            body(server)
+        } finally {
+            release.countDown()
+            server.close()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun firstReadThatTimesOutBeforeAnyByteIsAskedOnceMore() {
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        stallingServer(1, requests) { server ->
+            val url = "http://127.0.0.1:${server.localPort}"
+            HttpRangeStreamSource(
+                    MediaServerAccount("id", "test", url, "fixture-key"),
+                    readTimeoutMs = 300,
+                ) {
+                    MediaStreamLink(URI(url), "identity")
+                }
+                .use { source ->
+                    source.open().use { reader ->
+                        val buffer = ByteArray(10)
+                        assertTrue(reader.read(0, buffer, 10) > 0)
+                        assertEquals(2, requests.get())
+                        assertEquals(1L, source.readSnapshot()["origin_timeout_retries"])
+                    }
+                }
+        }
+    }
+
+    @Test
+    fun serverSilentTwiceOnTheFirstReadIsNamedAsTheServerNotAnswering() {
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        stallingServer(9, requests) { server ->
+            val url = "http://127.0.0.1:${server.localPort}"
+            HttpRangeStreamSource(
+                    MediaServerAccount("id", "test", url, "fixture-key"),
+                    readTimeoutMs = 300,
+                ) {
+                    MediaStreamLink(URI(url), "identity")
+                }
+                .use { source ->
+                    source.open().use { reader ->
+                        val started = System.nanoTime()
+                        val error =
+                            assertThrows(MediaServerFailure::class.java) {
+                                reader.read(0, ByteArray(10), 10)
+                            }
+                        val waited = (System.nanoTime() - started) / 1_000_000
+                        assertTrue("300 ms, then 200 ms: $waited", waited in 450..850)
+                        assertEquals(
+                            "server_timeout",
+                            PlaybackFailure.from(error, "reading").reason,
+                        )
+                        assertAsked(2, requests)
+                        // The one retry is spent: a later reader does not double every wait.
+                        assertThrows(Exception::class.java) {
+                            source.open().use { it.read(0, ByteArray(10), 10) }
+                        }
+                        assertAsked(3, requests)
+                    }
+                }
+        }
+    }
+
+    /**
+     * On a busy computer the client can give up before the test server's thread has counted the
+     * request.
+     */
+    private fun assertAsked(expected: Int, counted: java.util.concurrent.atomic.AtomicInteger) {
+        val until = System.nanoTime() + 3_000_000_000L
+        while (counted.get() < expected && System.nanoTime() < until) Thread.sleep(10)
+        assertEquals(expected, counted.get())
+    }
+
+    /** the first request for the video, the size probe, gets no response headers in time. */
+    private fun silentProbeServer(
+        stalls: Int,
+        probes: java.util.concurrent.atomic.AtomicInteger,
+        body: (String) -> Unit,
+    ) {
+        val bytes = ByteArray(10) { it.toByte() }
+        val server = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val pool = java.util.concurrent.Executors.newCachedThreadPool()
+        val release = java.util.concurrent.CountDownLatch(1)
+        pool.execute {
+            runCatching {
+                while (true) {
+                    val peer = server.accept()
+                    pool.execute {
+                        runCatching {
+                            peer.use {
+                                val reader = peer.getInputStream().bufferedReader()
+                                var start = 0
+                                var end = bytes.size - 1
+                                while (true) {
+                                    val line = reader.readLine() ?: break
+                                    if (line.isEmpty()) break
+                                    Regex("(?i)range: bytes=(\\d+)-(\\d*)").find(line)?.let {
+                                        start = it.groupValues[1].toInt()
+                                        it.groupValues[2].toIntOrNull()?.let { e -> end = e }
+                                    }
+                                }
+                                if (start == 0 && end == 0 && probes.incrementAndGet() <= stalls)
+                                    release.await()
+                                val out = peer.getOutputStream()
+                                out.write(
+                                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes $start-$end/${bytes.size}\r\nContent-Length: ${end - start + 1}\r\nContent-Type: video/mp4\r\nConnection: close\r\n\r\n"
+                                        .toByteArray()
+                                )
+                                out.write(bytes, start, end - start + 1)
+                                out.flush()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            body("http://127.0.0.1:${server.localPort}")
+        } finally {
+            release.countDown()
+            server.close()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun probeWithoutResponseHeadersIsAskedOnceMore() {
+        val probes = java.util.concurrent.atomic.AtomicInteger()
+        silentProbeServer(1, probes) { url ->
+            HttpRangeStreamSource(
+                    MediaServerAccount("id", "test", url, "fixture-key"),
+                    readTimeoutMs = 300,
+                ) {
+                    MediaStreamLink(URI(url), "identity")
+                }
+                .use { source ->
+                    assertEquals(10L, source.size)
+                    assertEquals(2, probes.get())
+                    assertEquals(1L, source.readSnapshot()["origin_timeout_retries"])
+                    source.open().use { reader ->
+                        assertTrue(reader.read(0, ByteArray(10), 10) > 0)
+                    }
+                }
+        }
+    }
+
+    @Test
+    fun probeSilentTwiceStaysTheServerNotAnswering() {
+        val probes = java.util.concurrent.atomic.AtomicInteger()
+        silentProbeServer(9, probes) { url ->
+            val started = System.nanoTime()
+            val error =
+                assertThrows(MediaServerFailure::class.java) {
+                    HttpRangeStreamSource(
+                        MediaServerAccount("id", "test", url, "fixture-key"),
+                        readTimeoutMs = 300,
+                    ) {
+                        MediaStreamLink(URI(url), "identity")
+                    }
+                }
+            val waited = (System.nanoTime() - started) / 1_000_000
+            assertTrue("300 ms, then 200 ms: $waited", waited in 450..850)
+            assertEquals("server_timeout", PlaybackFailure.from(error, "resolving").reason)
+            assertAsked(2, probes)
+        }
     }
 }

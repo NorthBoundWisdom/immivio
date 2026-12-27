@@ -107,24 +107,12 @@ internal object DlnaClient {
             for (lan in interfaces) {
                 if (lan != null) runCatching { socket.networkInterface = lan }
                 for (target in
-                    listOf(
-                        "urn:schemas-upnp-org:device:MediaServer:1",
-                        CONTENT_DIRECTORY,
-                    )) {
+                    listOf("urn:schemas-upnp-org:device:MediaServer:1", CONTENT_DIRECTORY)) {
                     val message =
                         "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: $target\r\n\r\n"
                     val bytes = message.toByteArray()
                     repeat(2) {
-                        runCatching {
-                            socket.send(
-                                DatagramPacket(
-                                    bytes,
-                                    bytes.size,
-                                    group,
-                                    1900,
-                                )
-                            )
-                        }
+                        runCatching { socket.send(DatagramPacket(bytes, bytes.size, group, 1900)) }
                     }
                 }
             }
@@ -138,19 +126,12 @@ internal object DlnaClient {
                     continue
                 }
                 val location = ssdpLocation(String(packet.data, 0, packet.length))
-                log("SSDP reply from ${packet.address.hostAddress}: $location")
                 location?.let(locations::add)
             }
         }
-        log("SSDP: ${locations.size} locations on ${lanInterfaces().map { it.name }}")
         return locations
             .mapNotNull { location ->
-                runCatching { describe(location, get(location)) }
-                    .onFailure { log("Description failed $location: $it") }
-                    .onSuccess {
-                        log("Description $location -> ${it?.name ?: "no ContentDirectory"}")
-                    }
-                    .getOrNull()
+                runCatching { describe(location, get(location)) }.getOrNull()
             }
             .distinctBy { it.id }
     }
@@ -204,13 +185,124 @@ internal object DlnaClient {
     )
 
     /**
-     * Read the complete level before client-side name sorting. Offsets include unsupported items.
+     * A valid BrowseMetadata reply that declares one object but carries no DIDL object. Callers
+     * that do not handle it see the usual count failure; playback may confirm the object in a known
+     * parent.
      */
     class EmptyMetadataResponse : IllegalStateException("DLNA server unavailable")
 
-    fun browse(server: Server, objectId: String, metadata: Boolean = false): JSONArray {
+    /**
+     * The server answered the question about one item with an error (XF423SD8: UPnP 600), though it
+     * lists the item.
+     */
+    class RefusedMetadataResponse : java.io.FileNotFoundException("DLNA item unavailable")
+
+    /** Counts from the response before filtering, and from the rows used by the player. */
+    class BrowseDiagnostics(private val targetId: String? = null) {
+        var phase = "request"
+        var httpStatus: Int? = null
+        var pageDeclared: Int? = null
+        /** UPnP errorCode from a failed SOAP reply: digits only, or no_body / unparsed. */
+        var upnpError: String? = null
+        private var pages = 0
+        private var pageObjects = 0
+        private var objects = 0
+        private var idMatches = 0
+        private var resources = 0
+        private var nonblankAddresses = 0
+        private var httpAddresses = 0
+        private var videoHttpAddresses = 0
+        private var parsedRows = 0
+        private var parsedVideos = 0
+        private var parsedHttpVideos = 0
+
+        fun beginPage() {
+            phase = "request"
+            httpStatus = null
+            upnpError = null
+            pageDeclared = null
+            pageObjects = 0
+        }
+
+        fun inspect(doc: Document?, ids: List<String>, base: String) {
+            pages++
+            pageObjects = ids.size
+            objects += pageObjects
+            val target = targetId ?: return
+            idMatches += ids.count { it == target }
+            val items = doc?.getElementsByTagNameNS("*", "item") ?: return
+            for (index in 0 until items.length) {
+                val item = items.item(index) as Element
+                if (item.getAttribute("id") != target) continue
+                val links = item.getElementsByTagNameNS("*", "res")
+                resources += links.length
+                for (link in 0 until links.length) {
+                    val resource = links.item(link) as Element
+                    val address = resource.textContent.trim()
+                    if (address.isBlank()) continue
+                    nonblankAddresses++
+                    val http = httpUri(address, base) ?: continue
+                    httpAddresses++
+                    val mime =
+                        resource
+                            .getAttribute("protocolInfo")
+                            .split(':', limit = 4)
+                            .getOrNull(2)
+                            .orEmpty()
+                    val extension =
+                        http.path
+                            .orEmpty()
+                            .substringAfterLast('/')
+                            .substringAfterLast('.', "")
+                            .lowercase()
+                    if (
+                        mime.startsWith("video/", ignoreCase = true) ||
+                            extension in VIDEO_EXTENSIONS
+                    )
+                        videoHttpAddresses++
+                }
+            }
+        }
+
+        fun complete(entries: JSONArray) {
+            for (index in 0 until entries.length()) {
+                val entry = entries.getJSONObject(index)
+                if (targetId != null && entry.optString("id") != targetId) continue
+                parsedRows++
+                if (entry.optString("kind") != "video") continue
+                parsedVideos++
+                if (targetId != null && httpUri(entry.optString("uri")) != null) parsedHttpVideos++
+            }
+            phase = "complete"
+        }
+
+        override fun toString(): String {
+            val status =
+                "phase=$phase http=${httpStatus ?: "-"}${upnpError?.let { " upnp_error=$it" }.orEmpty()} pages=$pages didl_objects=$objects " +
+                    "page_declared=${pageDeclared ?: "-"} page_objects=$pageObjects"
+            return if (targetId == null)
+                "$status parsed_rows=$parsedRows parsed_videos=$parsedVideos"
+            else
+                "$status id_matches=$idMatches resources=$resources nonblank_addresses=$nonblankAddresses " +
+                    "http_addresses=$httpAddresses video_http_addresses=$videoHttpAddresses " +
+                    "parsed_matches=$parsedRows parsed_videos=$parsedVideos parsed_http_videos=$parsedHttpVideos"
+        }
+    }
+
+    /**
+     * Read the complete level before client-side name sorting. Offsets include unsupported items.
+     */
+    fun browse(
+        server: Server,
+        objectId: String,
+        metadata: Boolean = false,
+        diagnostics: BrowseDiagnostics? = null,
+    ): JSONArray {
         val deadline = System.nanoTime() + 60_000_000_000L
-        if (metadata) return browsePage(server, objectId, 0, true, deadline).entries
+        if (metadata)
+            return browsePage(server, objectId, 0, true, deadline, diagnostics).entries.also {
+                diagnostics?.complete(it)
+            }
         val entries = JSONArray()
         val seen = HashSet<String>()
         var offset = 0
@@ -220,7 +312,8 @@ internal object DlnaClient {
             check(!Thread.currentThread().isInterrupted && System.nanoTime() < deadline) {
                 "DLNA server unavailable"
             }
-            val page = browsePage(server, objectId, offset, false, deadline)
+            val page = browsePage(server, objectId, offset, false, deadline, diagnostics)
+            diagnostics?.phase = "directory_validation"
             page.total?.let {
                 check(total == null || total == it) { "DLNA server unavailable" }
                 total = it
@@ -237,13 +330,15 @@ internal object DlnaClient {
             offset += page.ids.size
             check(total == null || offset <= total!!) { "DLNA server unavailable" }
             for (i in 0 until page.entries.length()) entries.put(page.entries.getJSONObject(i))
-            if (total != null && offset == total) return entries
+            if (total != null && offset == total) break
             if (page.ids.isEmpty()) {
                 check(total == null) { "DLNA server unavailable" }
-                return entries
+                break
             }
             // Servers can impose a lower page size, so a short page is not an end marker.
         }
+        diagnostics?.complete(entries)
+        return entries
     }
 
     private fun browsePage(
@@ -252,22 +347,33 @@ internal object DlnaClient {
         offset: Int,
         metadata: Boolean,
         deadline: Long,
+        diagnostics: BrowseDiagnostics?,
+        requested: Int = BROWSE_PAGE_SIZE,
     ): BrowsePage {
+        diagnostics?.beginPage()
         val body =
             """<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
 <s:Body><u:Browse xmlns:u="${server.serviceType}"><ObjectID>${escape(objectId)}</ObjectID>
 <BrowseFlag>${if (metadata) "BrowseMetadata" else "BrowseDirectChildren"}</BrowseFlag><Filter>*</Filter><StartingIndex>$offset</StartingIndex>
-<RequestedCount>$BROWSE_PAGE_SIZE</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>"""
-        val connection = URL(server.controlUrl).openConnection() as HttpURLConnection
+<RequestedCount>$requested</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>"""
+        val connection = URL(server.controlUrl).openMediaConnection()
         connection.connectTimeout = 5000
         connection.readTimeout = 15000
         connection.requestMethod = "POST"
         connection.doOutput = true
         connection.setRequestProperty("Content-Type", "text/xml; charset=\"utf-8\"")
         connection.setRequestProperty("SOAPACTION", "\"${server.serviceType}#Browse\"")
-        try {
+        return try {
             connection.outputStream.use { it.write(body.toByteArray()) }
+            diagnostics?.phase = "response"
+            val status = connection.responseCode
+            diagnostics?.httpStatus = status
+            // UPnP reports every action error as HTTP 500 with the code in a SOAP fault. Only the
+            // code is kept; the input stream below still fails exactly as before.
+            if (diagnostics != null && status >= 400)
+                diagnostics.upnpError = upnpErrorCode(connection)
+            if (metadata && status >= 400) throw RefusedMetadataResponse()
             val response =
                 connection.inputStream.use { input ->
                     val output = ByteArrayOutputStream()
@@ -280,24 +386,23 @@ internal object DlnaClient {
                         }
                         val count = input.read(buffer)
                         if (count < 0) break
-                        check(output.size() + count <= MAX_BROWSE_BYTES) {
-                            "Folder too large to sort"
-                        }
+                        val maxBytes = MAX_BROWSE_BYTES
+                        check(output.size() + count <= maxBytes) { "Folder too large to sort" }
                         output.write(buffer, 0, count)
                     }
                     output.toString(Charsets.UTF_8.name())
                 }
             check(System.nanoTime() < deadline) { "DLNA server unavailable" }
+            diagnostics?.phase = "soap"
             val envelope = parse(response)
             fun value(name: String) =
                 envelope.getElementsByTagNameNS("*", name).item(0)?.textContent?.trim()
-
             fun count(name: String): Int? =
                 value(name)?.let { text ->
                     text.toIntOrNull()?.takeIf { it >= 0 } ?: error("DLNA server unavailable")
                 }
-
             val result = value("Result") ?: error("DLNA server unavailable")
+            diagnostics?.phase = "didl"
             val doc = result.takeIf { it.isNotEmpty() }?.let(::parseDidl)
             val ids = ArrayList<String>()
             for (tag in listOf("container", "item")) {
@@ -306,15 +411,18 @@ internal object DlnaClient {
                     (nodes.item(i) as Element).getAttribute("id")
                 )
             }
+            diagnostics?.inspect(doc, ids, server.location)
+            diagnostics?.phase = "response_counts"
             val returned = count("NumberReturned")
+            diagnostics?.pageDeclared = returned
             if (metadata && returned == 1 && ids.isEmpty()) throw EmptyMetadataResponse()
-            check(returned == null || returned == ids.size) {
-                "DLNA server unavailable"
-            }
-            return BrowsePage(
+            check(returned == null || returned == ids.size) { "DLNA server unavailable" }
+            val total = count("TotalMatches")
+            diagnostics?.phase = "classify_entries"
+            BrowsePage(
                 doc?.let { didl(it, server.location) } ?: JSONArray(),
                 ids,
-                count("TotalMatches"),
+                total,
                 value("UpdateID"),
             )
         } finally {
@@ -330,25 +438,32 @@ internal object DlnaClient {
         val containers = doc.getElementsByTagNameNS("*", "container")
         for (i in 0 until containers.length) {
             val c = containers.item(i) as Element
-            out.put(
+            val entry =
                 JSONObject()
                     .put("id", c.getAttribute("id"))
                     .put("title", title(c))
                     .put("container", true)
                     .put("child_count", c.getAttribute("childCount").toIntOrNull() ?: -1)
-            )
+            folderCover(c, base)?.let { entry.put("cover", it) }
+            out.put(entry)
         }
         val items = doc.getElementsByTagNameNS("*", "item")
         for (i in 0 until items.length) {
             val item = items.item(i) as Element
             val resources = item.getElementsByTagNameNS("*", "res")
             val itemClass = item.getElementsByTagNameNS("*", "class").item(0)?.textContent.orEmpty()
-            if (itemClass.startsWith("object.item.imageItem")) continue
+            val imageItem = itemClass.startsWith("object.item.imageItem")
+            val audioItem = itemClass.startsWith("object.item.audioItem")
             var chosen: Element? = null
             for (r in 0 until resources.length) {
                 val res = resources.item(r) as Element
                 val info = res.getAttribute("protocolInfo")
-                if (info.contains(":video/") || isVideoName(res.textContent)) {
+                val extension = resourceName(res).substringAfterLast('.', "").lowercase()
+                if (
+                    !imageItem &&
+                        !audioItem &&
+                        (info.contains(":video/") || extension in VIDEO_EXTENSIONS)
+                ) {
                     chosen = res
                     break
                 }
@@ -357,7 +472,7 @@ internal object DlnaClient {
             val entry =
                 JSONObject()
                     .put("id", item.getAttribute("id"))
-                    .put("title", title(item))
+                    .put("title", mediaTitle(title(item), res))
                     .put("container", false)
                     .put(
                         "uri",
@@ -365,6 +480,10 @@ internal object DlnaClient {
                     )
                     .put("kind", "video")
             entry.put("subtitles", subtitles(item, base))
+            item
+                .getAttribute("parentID")
+                .takeIf { it.isNotBlank() && it != "-1" }
+                ?.let { entry.put("parent_id", it) }
             res.getAttribute("size").toLongOrNull()?.let { entry.put("size", it) }
             parseDuration(res.getAttribute("duration"))?.let { entry.put("duration_ms", it) }
             res.getAttribute("resolution")
@@ -374,11 +493,58 @@ internal object DlnaClient {
                 ?.let {
                     entry.put("width", it[0]).put("height", it[1])
                 }
-            cover(item, resources)?.let { entry.put("cover", it) }
+            cover(item, resources, base)?.let { entry.put("cover", it) }
             out.put(entry)
         }
         return out
     }
+
+    private fun folderCover(container: Element, base: String): String? {
+        fun imageUrl(value: String): String? =
+            httpUri(value.trim(), base)?.takeIf { it.rawUserInfo == null }?.toString()
+        val art = container.getElementsByTagNameNS("*", "albumArtURI")
+        for (index in 0 until art.length) {
+            val value = art.item(index).textContent
+            if (value.isNotBlank())
+                imageUrl(value)?.let {
+                    return it
+                }
+        }
+        val resources = container.getElementsByTagNameNS("*", "res")
+        for (index in 0 until resources.length) {
+            val resource = resources.item(index) as Element
+            val protocol = resource.getAttribute("protocolInfo")
+            if (!protocol.contains(":image/", ignoreCase = true)) continue
+            val profile = protocol.substringAfter("DLNA.ORG_PN=", "").substringBefore(';')
+            val size =
+                resource.getAttribute("resolution").split('x').mapNotNull(String::toIntOrNull)
+            val small = size.size == 2 && size.all { it in 1..512 }
+            if (!profile.endsWith("_TN") && !small) continue
+            if (resource.textContent.isNotBlank())
+                imageUrl(resource.textContent)?.let {
+                    return it
+                }
+        }
+        return null
+    }
+
+    /** Keep the server's title, including an original suffix when it offers a transcoded stream. */
+    private fun mediaTitle(title: String, resource: Element): String {
+        val extensions = VIDEO_EXTENSIONS
+        if (title.substringAfterLast('.', "").lowercase() in extensions) return title
+        // URI.path decodes escaped filenames and excludes query parameters. MIME alone does not
+        // identify the original container (e.g. video/mpeg may mean mpg, ts or m2ts).
+        val name = resourceName(resource)
+        val extension = name.substringAfterLast('.', "")
+        if (extension.lowercase() !in extensions) return title
+        return if (title.isEmpty()) name else "$title.$extension"
+    }
+
+    private fun resourceName(resource: Element): String = runCatching {
+        URI(resource.textContent.trim()).path?.substringAfterLast('/')
+    }
+        .getOrNull()
+        .orEmpty()
 
     fun parseDuration(value: String?): Long? {
         val parts = value?.trim()?.split(':') ?: return null
@@ -404,24 +570,20 @@ internal object DlnaClient {
                 JSONObject()
                     .put("url", uri.toString())
                     .put("extension", extension)
+                    .put("language", language.take(80))
                     .put(
                         "title",
                         if (language.isNotBlank()) "${language.take(40)} · ${extension.uppercase()}"
                         else filename.ifBlank { extension.uppercase() },
                     )
         }
-
         val resources = item.getElementsByTagNameNS("*", "res")
         for (i in 0 until resources.length) {
             val res = resources.item(i) as Element
             val mime = res.getAttribute("protocolInfo").split(':').getOrNull(2).orEmpty()
             if (
                 subtitleType(mime).isNotEmpty() ||
-                    mime in
-                        listOf(
-                            "text/plain",
-                            "application/octet-stream",
-                        )
+                    mime in listOf("text/plain", "application/octet-stream")
             )
                 add(
                     res.textContent,
@@ -481,6 +643,35 @@ internal object DlnaClient {
             if (query.isEmpty()) "" else "?" + query.joinToString("&")
     }
 
+    /**
+     * The media address with its host replaced by the server's (control, else description) host, or
+     * null when they already match or either is not a plain HTTP address.
+     */
+    fun serverHostAddress(server: Server, media: String): String? {
+        val uri = httpUri(media) ?: return null
+        val host =
+            listOf(server.controlUrl, server.location).firstNotNullOfOrNull { httpUri(it)?.host }
+                ?: return null
+        if (host.equals(uri.host, ignoreCase = true)) return null
+        val authority =
+            (if (':' in host && !host.startsWith("[")) "[$host]" else host) +
+                (if (uri.port > 0) ":${uri.port}" else "")
+        return "${uri.scheme}://$authority${uri.rawPath.orEmpty()}${uri.rawQuery?.let { "?$it" }.orEmpty()}"
+            .takeIf { httpUri(it) != null }
+    }
+
+    fun port(uri: URI): Int =
+        if (uri.port > 0) uri.port else if (uri.scheme.equals("https", true)) 443 else 80
+
+    /** 198.18.0.0/15: the benchmark range proxy tools use for TUN adapters and fake-IP DNS. */
+    fun proxyAdapter(host: String): Boolean =
+        Regex("""^198\.1[89]\.\d{1,3}\.\d{1,3}$""").matches(host)
+
+    fun connects(host: String, port: Int, timeoutMs: Int = 1500): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress(host, port), timeoutMs) }
+    }
+        .isSuccess
+
     fun httpUri(value: String, base: String = ""): URI? = runCatching {
         require(value.isNotBlank())
         val uri = if (base.isEmpty()) URI(value) else URI(base).resolve(value)
@@ -497,33 +688,45 @@ internal object DlnaClient {
         .getOrNull()
 
     /** Header-only servers can advertise the default track without DIDL subtitle resources. */
-    fun captionHeader(video: String): JSONArray {
-        val url = httpUri(video) ?: return JSONArray()
-        val connection = url.toURL().openConnection() as HttpURLConnection
-        connection.connectTimeout = 3000
-        connection.readTimeout = 5000
-        connection.requestMethod = "HEAD"
-        connection.setRequestProperty("getCaptionInfo.sec", "1")
-        return try {
-            if (connection.responseCode !in 200..299) return JSONArray()
-            val caption =
-                httpUri(
-                    connection.getHeaderField("CaptionInfo.sec").orEmpty(),
-                    connection.url.toString(),
-                ) ?: return JSONArray()
-            val extension = subtitleType(caption.path.substringAfterLast('.', ""))
-            if (extension.isEmpty()) JSONArray()
-            else
-                JSONArray()
-                    .put(
-                        JSONObject()
-                            .put("url", caption.toString())
-                            .put("extension", extension)
-                            .put("title", caption.path.substringAfterLast('/'))
-                    )
-        } finally {
-            connection.disconnect()
+    fun captionHeader(video: String, policy: ProxyPolicy = NetworkProxy.playback): JSONArray {
+        var url = httpUri(video) ?: return JSONArray()
+        repeat(6) {
+            // Immivio Media Server lists a virtual file's captions in its DIDL, and a HEAD there
+            // makes the server lay out the whole file first (seconds on a large source).
+            if (url.rawPath.orEmpty().startsWith("/passthrough_seek/")) return JSONArray()
+            val connection = policy.openConnection(url.toURL())
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 3000
+                connection.readTimeout = 5000
+                connection.requestMethod = "HEAD"
+                connection.setRequestProperty("getCaptionInfo.sec", "1")
+                val status = connection.responseCode
+                if (status in setOf(301, 302, 303, 307, 308)) {
+                    url =
+                        httpUri(connection.getHeaderField("Location").orEmpty(), url.toString())
+                            ?: return JSONArray()
+                    return@repeat
+                }
+                if (status !in 200..299) return JSONArray()
+                val caption =
+                    httpUri(connection.getHeaderField("CaptionInfo.sec").orEmpty(), url.toString())
+                        ?: return JSONArray()
+                val extension = subtitleType(caption.path.substringAfterLast('.', ""))
+                return if (extension.isEmpty()) JSONArray()
+                else
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("url", caption.toString())
+                                .put("extension", extension)
+                                .put("title", caption.path.substringAfterLast('/'))
+                        )
+            } finally {
+                connection.disconnect()
+            }
         }
+        return JSONArray()
     }
 
     fun isVideoName(name: String) =
@@ -536,23 +739,21 @@ internal object DlnaClient {
      * Cover picture the server offers for an item: upnp:albumArtURI, else an image resource (DLNA
      * thumbnail). Never derived from the video itself.
      */
-    private fun cover(item: Element, resources: org.w3c.dom.NodeList): String? {
+    private fun cover(item: Element, resources: org.w3c.dom.NodeList, base: String): String? {
         val art = item.getElementsByTagNameNS("*", "albumArtURI").item(0)?.textContent?.trim()
         val image =
             (0 until resources.length)
                 .map { resources.item(it) as Element }
-                .firstOrNull {
-                    it.getAttribute("protocolInfo").contains(":image/")
-                }
+                .firstOrNull { it.getAttribute("protocolInfo").contains(":image/") }
                 ?.textContent
                 ?.trim()
-        return listOf(
-                art,
-                image,
-            )
-            .firstOrNull {
-                !it.isNullOrEmpty() && (it.startsWith("http://") || it.startsWith("https://"))
-            }
+        return listOfNotNull(art, image).firstNotNullOfOrNull { value ->
+            value
+                .takeIf { it.isNotBlank() }
+                ?.let { httpUri(it, base) }
+                ?.takeIf { it.rawUserInfo == null }
+                ?.toString()
+        }
     }
 
     private fun title(element: Element) =
@@ -588,6 +789,32 @@ internal object DlnaClient {
         return doc
     }
 
+    private fun upnpErrorCode(connection: HttpURLConnection): String =
+        try {
+            val bytes =
+                connection.errorStream?.use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(4096)
+                    while (output.size() < 16 * 1024) {
+                        val count =
+                            input.read(buffer, 0, minOf(buffer.size, 16 * 1024 - output.size()))
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                    output.toByteArray()
+                }
+            if (bytes == null || bytes.isEmpty()) "no_body"
+            else
+                parse(bytes.toString(Charsets.UTF_8))
+                    .getElementsByTagNameNS("*", "errorCode")
+                    .item(0)
+                    ?.textContent
+                    ?.trim()
+                    ?.takeIf { it.matches(Regex("\\d{1,4}")) } ?: "unparsed"
+        } catch (_: Exception) {
+            "unparsed"
+        }
+
     private fun parse(xml: String) =
         DocumentBuilderFactory.newInstance()
             .apply {
@@ -597,6 +824,16 @@ internal object DlnaClient {
                 // rejects unknown features but never fetches external entities either.
                 try {
                     setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                    // JAXP counts a large escaped DIDL listing as a single entity. Bound it by the
+                    // SOAP response size.
+                    setAttribute(
+                        "http://www.oracle.com/xml/jaxp/properties/maxGeneralEntitySizeLimit",
+                        MAX_BROWSE_BYTES.toString(),
+                    )
+                    setAttribute(
+                        "http://www.oracle.com/xml/jaxp/properties/totalEntitySizeLimit",
+                        MAX_BROWSE_BYTES.toString(),
+                    )
                 } catch (_: Exception) {}
                 isExpandEntityReferences = false
             }
@@ -604,7 +841,7 @@ internal object DlnaClient {
             .parse(ByteArrayInputStream(xml.toByteArray(Charsets.UTF_8)))
 
     private fun get(url: String): String {
-        val connection = URL(url).openConnection() as HttpURLConnection
+        val connection = URL(url).openMediaConnection()
         connection.connectTimeout = 3000
         connection.readTimeout = 5000
         return try {

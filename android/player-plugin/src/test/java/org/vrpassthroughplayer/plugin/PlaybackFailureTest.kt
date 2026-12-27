@@ -1,0 +1,614 @@
+package org.vrpassthroughplayer.plugin
+
+import java.io.IOException
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class PlaybackFailureTest {
+    @Test
+    fun decoderLimitNamesTheVideoAndDeviceNumbers() {
+        val details =
+            JSONObject()
+                .put(
+                    "video_stream",
+                    JSONObject()
+                        .put("codec", "av1")
+                        .put("width", "7680")
+                        .put("height", "7680")
+                        .put("fps", "59.940060"),
+                )
+        val stream = DecoderCapacity.stream(details)!!
+        assertEquals(DecoderCapacity.Stream("av1", 7680, 7680, 59.94006), stream)
+        assertEquals(59.94, stream.json().getDouble("fps"), 0.0)
+        assertNull(
+            DecoderCapacity.stream(
+                JSONObject()
+                    .put(
+                        "video_stream",
+                        JSONObject().put("codec", "av1").put("width", "").put("height", "7680"),
+                    )
+            )
+        )
+        val decoder =
+            JSONObject()
+                .put("decoder", "c2.qti.av1.decoder")
+                .put("exceeded", true)
+                .put("max_height_at_width", 4608)
+        val timeout = PlaybackFailure("output_timeout", "output", mpvCode = 0)
+        val named = PlaybackFailure.withCapacity(timeout, stream.json(), decoder)
+        assertEquals("decoder_capacity_exceeded", named.reason)
+        assertEquals("decoding", named.stage)
+        val report = named.json()
+        assertEquals(7680, report.getJSONObject("video").getInt("height"))
+        assertEquals(4608, report.getJSONObject("decoder").getInt("max_height_at_width"))
+        // The player's own size limit and unrelated failures keep their cause; the numbers still
+        // travel.
+        val own =
+            PlaybackFailure.withCapacity(
+                PlaybackFailure("resolution_unsupported", "decoding"),
+                stream.json(),
+                decoder,
+            )
+        assertEquals("resolution_unsupported", own.reason)
+        assertTrue(own.json().has("decoder"))
+        val network =
+            PlaybackFailure.withCapacity(
+                PlaybackFailure("network_timeout", "reading"),
+                stream.json(),
+                decoder,
+            )
+        assertEquals("network_timeout", network.reason)
+        val fits =
+            PlaybackFailure.withCapacity(
+                timeout,
+                stream.json(),
+                JSONObject().put("exceeded", false),
+            )
+        assertEquals("output_timeout", fits.reason)
+    }
+
+    @Test
+    fun rateOutsideAdvertisedRangePreservesTheObservedOutputFailure() {
+        val video = DecoderCapacity.Stream("hevc", 8192, 4096, 59.94).json()
+        val decoder =
+            JSONObject()
+                .put("exceeded", true)
+                .put("size_supported", true)
+                .put("rate_supported", false)
+        for (reason in listOf("output_timeout", "video_output_failed")) {
+            val failure =
+                PlaybackFailure.withCapacity(PlaybackFailure(reason, "output"), video, decoder)
+            val report =
+                PlaybackFailure.report(
+                    "MPV_FRAME_PIPELINE_FAILED",
+                    PlaybackFailureException(failure),
+                    "reading",
+                )
+            assertEquals(reason, report.getString("reason"))
+            assertEquals("output", report.getString("stage"))
+            assertEquals(59.94, report.getJSONObject("video").getDouble("fps"), 0.0)
+            assertFalse(report.getJSONObject("decoder").getBoolean("rate_supported"))
+        }
+    }
+
+    @Test
+    fun hevcRextOnTheHardwareDecoderNamesTheFormat() {
+        // 4K 59.58 HEVC Rext from a camera; MediaCodec started and never gave a picture.
+        fun status(profile: String, hwdec: String, reason: String = "output_timeout") =
+            JSONObject()
+                .put("failure_reason", reason)
+                .put("failure_stage", "output")
+                .put(
+                    "details",
+                    JSONObject()
+                        .put("hwdec_current", hwdec)
+                        .put(
+                            "video_stream",
+                            JSONObject()
+                                .put("codec", "hevc")
+                                .put("width", "3840")
+                                .put("height", "2160")
+                                .put("fps", "59.579903")
+                                .put("profile", profile),
+                        ),
+                )
+        val rext = PlaybackFailure.native(status("Rext", "mediacodec")).json()
+        assertEquals("video_profile_unsupported", rext.getString("reason"))
+        assertEquals("decoding", rext.getString("stage"))
+        assertEquals("Rext", rext.getJSONObject("video").getString("profile"))
+        assertEquals(
+            "video_profile_unsupported",
+            PlaybackFailure.native(status("Rext", "", "video_output_failed")).reason,
+        )
+        // Software decoding, other profiles and causes that are not the decoder keep their reason.
+        assertEquals("output_timeout", PlaybackFailure.native(status("Rext", "no")).reason)
+        assertNotEquals(
+            "video_profile_unsupported",
+            PlaybackFailure.native(status("Main 10", "mediacodec")).reason,
+        )
+        assertEquals(
+            "network_timeout",
+            PlaybackFailure.native(status("Rext", "mediacodec", "network_timeout")).reason,
+        )
+        // A profile name is only kept when it looks like one.
+        assertEquals(
+            "",
+            DecoderCapacity.stream(
+                    JSONObject()
+                        .put(
+                            "video_stream",
+                            JSONObject()
+                                .put("codec", "hevc")
+                                .put("width", "3840")
+                                .put("height", "2160")
+                                .put("profile", "https://x/y"),
+                        )
+                )!!
+                .profile,
+        )
+    }
+
+    @Test
+    fun outputTimeoutKeepsOnlyAvailableCacheMeasurements() {
+        val details =
+            JSONObject()
+                .put("cache_duration", "0.25")
+                .put("cache_speed", "0")
+                .put("paused_for_cache", "yes")
+                .put("url", "https://secret.example/private")
+        val status =
+            JSONObject()
+                .put("failure_reason", "output_timeout")
+                .put("failure_stage", "output")
+                .put("details", details)
+        val wait = PlaybackFailure.native(status).json().getJSONObject("output_wait")
+        assertEquals(
+            setOf("cache_seconds", "cache_bytes_per_second", "paused_for_cache"),
+            wait.keys().asSequence().toSet(),
+        )
+        assertEquals(0.25, wait.getDouble("cache_seconds"), 0.0)
+        assertEquals(0L, wait.getLong("cache_bytes_per_second"))
+        assertTrue(wait.getBoolean("paused_for_cache"))
+        assertFalse(
+            PlaybackFailure.native(status.put("failure_reason", "unknown"))
+                .json()
+                .has("output_wait")
+        )
+        details.put("cache_duration", "nan").put("cache_speed", "").put("paused_for_cache", "")
+        assertFalse(
+            PlaybackFailure.native(status.put("failure_reason", "output_timeout"))
+                .json()
+                .has("output_wait")
+        )
+    }
+
+    @Test
+    fun nativeDecodeErrorCountsReachTheReport() {
+        val counts =
+            JSONObject()
+                .put("video_hardware", 3)
+                .put("video_software", 41)
+                .put("audio", 12)
+                .put("text", "secret")
+        val status =
+            JSONObject()
+                .put("failure_reason", "output_timeout")
+                .put("failure_stage", "output")
+                .put("decode_errors", counts)
+        val failure = PlaybackFailure.native(status)
+        val report =
+            PlaybackFailure.report(
+                "MPV_FRAME_PIPELINE_FAILED",
+                PlaybackFailureException(failure),
+                "reading",
+            )
+        val kept = report.getJSONObject("decode_errors")
+        assertEquals(
+            setOf("video_hardware", "video_software", "audio"),
+            kept.keys().asSequence().toSet(),
+        )
+        assertEquals(41, kept.getInt("video_software"))
+        // The counts never change the reason: a lost frame still reaches the reopen.
+        assertEquals("output_timeout", report.getString("reason"))
+        assertFalse(
+            PlaybackFailure.native(JSONObject().put("failure_reason", "unknown"))
+                .json()
+                .has("decode_errors")
+        )
+    }
+
+    @Test
+    fun providerTransportFailureIsNotAMissingFile() {
+        val uri =
+            "content://com.android.externalstorage.documents/tree/1234-ABCD%3A/document/1234-ABCD%3Amovie.mp4"
+        assertEquals(
+            "storage_provider_failed",
+            PlaybackFailure.from(StorageProviderUnavailable(), "reading").reason,
+        )
+        val error = java.io.FileNotFoundException("Failed opening content provider: $uri")
+        val report = PlaybackFailure.report("MPV_LOCAL_SOURCE_FAILED", error, "reading")
+        assertEquals("storage_provider_failed", report.getString("reason"))
+        assertEquals("reading", report.getString("stage"))
+        assertFalse(report.toString().contains("1234-ABCD"))
+        assertEquals(
+            "not_found",
+            PlaybackFailure.from(java.io.FileNotFoundException("missing"), "reading").reason,
+        )
+        assertEquals(
+            "access_denied",
+            PlaybackFailure.from(SecurityException("denied"), "reading").reason,
+        )
+    }
+
+    /** The loopback 502 hid a share that lists a file but refuses to open it. */
+    @Test
+    fun smbRefusalIsAccessDeniedAndKeepsItsStatus() {
+        val native =
+            PlaybackFailure.native(
+                JSONObject()
+                    .put("mpv_code", -13)
+                    .put("http_status", 502)
+                    .put("error", "MPV playback: loading failed")
+            )
+        fun report(status: Int): JSONObject {
+            val smb =
+                IOException("Read failed", org.codelibs.jcifs.smb.impl.SmbException(status, false))
+            return PlaybackFailure.report(
+                "MPV_FRAME_PIPELINE_FAILED",
+                PlaybackFailureException(native),
+                "output",
+                PlaybackFailure.from(smb, "reading"),
+            )
+        }
+        for (status in listOf(0xC0000022.toInt(), 0xC000006D.toInt())) {
+            val refused = report(status)
+            assertEquals("access_denied", refused.getString("reason"))
+            assertEquals("reading", refused.getString("stage"))
+            assertEquals("SMB 0x%08X".format(status), refused.getString("source_code"))
+            assertEquals(0, refused.getInt("http_status"))
+            assertEquals("MPV playback: loading failed", refused.getString("native_detail"))
+        }
+        val busy = report(0xC0000043.toInt()) // SHARING_VIOLATION
+        assertEquals("unknown", busy.getString("reason"))
+        assertEquals("SMB 0xC0000043", busy.getString("source_code"))
+    }
+
+    @Test
+    fun rvmGpuFailureNamesTheEffectAndKeepsItsNativeCause() {
+        val detail = "MNN OpenCL backend unavailable; refusing CPU execution; command_queue (-35)"
+        val report =
+            PlaybackFailure.report(
+                "MPV_RVM_FAILED",
+                IllegalStateException(detail),
+                "reading",
+                PlaybackFailure.http(403),
+            )
+        assertEquals("ai_gpu_unavailable", report.getString("reason"))
+        assertEquals("ai_initialization", report.getString("stage"))
+        assertEquals("IllegalStateException", report.getString("exception_type"))
+        assertEquals(0, report.getInt("http_status"))
+        assertEquals(detail, report.getString("detail"))
+        val session =
+            PlaybackFailure.report(
+                "MPV_RVM_FAILED",
+                IllegalStateException("MNN OpenCL session creation failed"),
+                "reading",
+            )
+        assertEquals("ai_gpu_unavailable", session.getString("reason"))
+        for (detailGpu in
+            listOf(
+                "MNN Vulkan backend unavailable; refusing CPU execution",
+                "MNN GPU session creation failed",
+                "AI GPU unavailable: OpenCL and Vulkan initialization failed",
+            )) {
+            val unavailable =
+                PlaybackFailure.report(
+                    "MPV_RVM_FAILED",
+                    IllegalStateException(detailGpu),
+                    "reading",
+                )
+            assertEquals("ai_gpu_unavailable", unavailable.getString("reason"))
+            assertEquals("ai_initialization", unavailable.getString("stage"))
+        }
+        val inference =
+            PlaybackFailure.report(
+                "MPV_RVM_FAILED",
+                IllegalStateException("MNN RVM inference failed"),
+                "reading",
+            )
+        assertEquals("ai_processing_failed", inference.getString("reason"))
+        assertEquals("ai_processing", inference.getString("stage"))
+        assertEquals(
+            "unknown",
+            PlaybackFailure.report(
+                    "MPV_LOCAL_SOURCE_FAILED",
+                    IllegalStateException(detail),
+                    "reading",
+                )
+                .getString("reason"),
+        )
+    }
+
+    @Test
+    fun genericLoadFailureKeepsNativeCodeWithoutInventingPermissions() {
+        val native =
+            PlaybackFailure.native(
+                JSONObject().put("mpv_code", -13).put("error", "MPV playback: loading failed")
+            )
+        val report =
+            PlaybackFailure.report(
+                "MPV_FRAME_PIPELINE_FAILED",
+                PlaybackFailureException(native),
+                "output",
+            )
+        assertEquals("unknown", report.getString("reason"))
+        assertEquals(-13, report.getInt("mpv_code"))
+        assertEquals(0, report.getInt("http_status"))
+        assertTrue(report.getString("detail").contains("loading failed"))
+    }
+
+    @Test
+    fun primaryHttpOpenStatusSurvivesTheFramePipelineReport() {
+        val status =
+            JSONObject()
+                .put("mpv_code", -13)
+                .put("failure_reason", "unknown")
+                .put("failure_stage", "opening")
+                .put("error", "MPV playback: loading failed")
+        for ((httpStatus, reason) in
+            listOf(
+                503 to "server_busy",
+                500 to "http_error",
+                403 to "access_denied",
+                404 to "not_found",
+            )) {
+            val native = PlaybackFailure.native(status.put("http_status", httpStatus))
+            val report =
+                PlaybackFailure.report(
+                    "MPV_FRAME_PIPELINE_FAILED",
+                    PlaybackFailureException(native),
+                    "output",
+                )
+            assertEquals(reason, report.getString("reason"))
+            assertEquals("opening", report.getString("stage"))
+            assertEquals(httpStatus, report.getInt("http_status"))
+            assertEquals(-13, report.getInt("mpv_code"))
+            assertEquals("MPV playback: loading failed", report.getString("native_detail"))
+        }
+        assertEquals(0, PlaybackFailure.native(status.put("http_status", 200)).httpStatus)
+        assertEquals(
+            0,
+            PlaybackFailure.native(status.put("http_status", 503).put("mpv_code", -17)).httpStatus,
+        )
+    }
+
+    /**
+     * a user's own server saying 503 is busy or not ready; a cloud drive's 503 stays a plain error.
+     */
+    @Test
+    fun proxyFailureAddsUpstreamCauseAndRetainsNativeFailure() {
+        val native =
+            PlaybackFailure.native(
+                JSONObject()
+                    .put("mpv_code", -17)
+                    .put("error", "MPV playback: unrecognized file format")
+            )
+        val report =
+            PlaybackFailure.report(
+                "MPV_FRAME_PIPELINE_FAILED",
+                PlaybackFailureException(native),
+                "output",
+                PlaybackFailure.http(403),
+            )
+        assertEquals("access_denied", report.getString("reason"))
+        assertEquals("reading", report.getString("stage"))
+        assertEquals(403, report.getInt("http_status"))
+        assertEquals(-17, report.getInt("mpv_code"))
+        assertTrue(report.getString("native_detail").contains("unrecognized file format"))
+        val output =
+            PlaybackFailure.native(
+                JSONObject().put("mpv_code", -15).put("error", "Video output initialization failed")
+            )
+        assertEquals(
+            "video_output_failed",
+            PlaybackFailure.report(
+                    "pipeline",
+                    PlaybackFailureException(output),
+                    "output",
+                    PlaybackFailure.http(403),
+                )
+                .getString("reason"),
+        )
+        val preflight =
+            PlaybackFailure.report(
+                "MPV_LOCAL_SOURCE_FAILED",
+                IOException("Media preflight could not read the source"),
+                "parsing",
+                PlaybackFailure.http(403),
+            )
+        assertEquals(
+            "Media preflight could not read the source",
+            preflight.getString("native_detail"),
+        )
+
+        val gateway =
+            PlaybackFailure.native(
+                JSONObject()
+                    .put("mpv_code", -13)
+                    .put("http_status", 502)
+                    .put("error", "MPV playback: loading failed")
+            )
+        assertEquals(
+            502,
+            PlaybackFailure.report("pipeline", PlaybackFailureException(gateway), "output")
+                .getInt("http_status"),
+        )
+    }
+
+    @Test
+    fun loopbackProxyStatusYieldsToTheLeaseDiagnosis() {
+        // LocalStreamServer answers 404 for a revoked token, 416 for an unknown size and 502 for
+        // upstream reads.
+        for (proxyStatus in listOf(404, 416, 502)) {
+            val native =
+                PlaybackFailureException(
+                    PlaybackFailure.native(
+                        JSONObject()
+                            .put("mpv_code", -13)
+                            .put("http_status", proxyStatus)
+                            .put("error", "MPV playback: loading failed")
+                    )
+                )
+            val upstream =
+                PlaybackFailure.report("pipeline", native, "output", PlaybackFailure.http(503))
+            assertEquals("server_busy", upstream.getString("reason"))
+            assertEquals(503, upstream.getInt("http_status"))
+            assertEquals(-13, upstream.getInt("mpv_code"))
+            assertEquals("MPV playback: loading failed", upstream.getString("native_detail"))
+            val unexplained =
+                PlaybackFailure.report(
+                    "pipeline",
+                    native,
+                    "output",
+                    PlaybackFailure(stage = "reading", detail = "Stream reset"),
+                )
+            assertEquals("unknown", unexplained.getString("reason"))
+            assertEquals(0, unexplained.getInt("http_status"))
+            assertEquals(-13, unexplained.getInt("mpv_code"))
+        }
+    }
+
+    @Test
+    fun detailsNeverContainSignedAddressesCredentialsOrResponseBodies() {
+        val detail =
+            "Open https://user:pass@example.com/video?token=hiddenToken smb://user:pass@nas/private\nCookie: cookieSecret\nAuthorization: Bearer authSecret\npassword=plainSecret"
+        val report = PlaybackFailure.report("source", IOException(detail), "resolving").toString()
+        for (secret in
+            listOf(
+                "hiddenToken",
+                "cookieSecret",
+                "authSecret",
+                "plainSecret",
+                "user:pass",
+                "@nas/private",
+            )) assertFalse(secret, report.contains(secret))
+        assertFalse(
+            PlaybackFailure.safeDetail("<html><body>private server response</body></html>")
+                .contains("private")
+        )
+        assertFalse(PlaybackFailure.safeDetail("{\"token\":\"private\"}").contains("private"))
+        assertTrue(PlaybackFailure.safeDetail("x".repeat(5000)).length <= 360)
+    }
+
+    @Test
+    fun missingIndexIsIncompleteOnlyWhenTheBoxWalkAgrees() {
+        val status =
+            org.json
+                .JSONObject()
+                .put("state", "failed")
+                .put("mpv_code", -17)
+                .put("failure_reason", "media_incomplete")
+                .put("failure_stage", "parsing")
+                .put("error", "MPV playback: unrecognized file format")
+        val native = PlaybackFailure.native(status)
+        assertEquals("media_incomplete", native.reason)
+        assertEquals("parsing", native.stage)
+        val agreed =
+            PlaybackFailure.indexChecked(
+                native,
+                Mp4BoxCheck.Result("MP4 box check: end=zero_fill", false, true),
+            )
+        assertEquals("media_incomplete", agreed.reason)
+        assertTrue(agreed.detail.contains("MP4 box check: end=zero_fill"))
+        assertEquals(
+            "unknown_format",
+            PlaybackFailure.indexChecked(
+                    native,
+                    Mp4BoxCheck.Result("MP4 box check: index=yes", true, false),
+                )
+                .reason,
+        )
+        assertEquals("unknown_format", PlaybackFailure.indexChecked(native, null).reason)
+        val other = native.copy(reason = "decoder_failed")
+        assertEquals(other, PlaybackFailure.indexChecked(other, null))
+        val unknown = native.copy(reason = "unknown_format")
+        val headed =
+            PlaybackFailure.headChecked(
+                unknown,
+                Mp4BoxCheck.Result("File head check: kind=zero", false, false),
+            )
+        assertEquals("unknown_format", headed.reason)
+        assertTrue(headed.detail.endsWith("; File head check: kind=zero"))
+        assertTrue(
+            PlaybackFailure.headChecked(unknown, null)
+                .detail
+                .endsWith("File head check unavailable: timeout")
+        )
+        assertEquals(other, PlaybackFailure.headChecked(other, null))
+        // A confirmed incomplete file is not replaced by an upstream diagnosis; an unconfirmed one
+        // still is.
+        val upstream = PlaybackFailure("stream_interrupted", "reading", "Stream interrupted")
+        assertEquals(
+            "media_incomplete",
+            PlaybackFailure.report(
+                    "MPV_FRAME_PIPELINE_FAILED",
+                    PlaybackFailureException(agreed),
+                    "output",
+                    upstream,
+                )
+                .getString("reason"),
+        )
+        assertEquals(
+            "stream_interrupted",
+            PlaybackFailure.report(
+                    "MPV_FRAME_PIPELINE_FAILED",
+                    PlaybackFailureException(PlaybackFailure.indexChecked(native, null)),
+                    "output",
+                    upstream,
+                )
+                .getString("reason"),
+        )
+    }
+
+    @Test
+    fun aRemoteAddressThatCouldNotBeReachedSaysHow() {
+        // Connection refused, then only a placeholder on the server; the reason was "unknown".
+        fun reason(transport: String) =
+            PlaybackFailure.from(
+                    MediaServerFailure("Remote media unavailable", transportError = transport),
+                    "resolving",
+                )
+                .reason
+        assertEquals("connection_failed", reason("ConnectException"))
+        assertEquals("host_not_found", reason("UnknownHostException"))
+        assertEquals("network_timeout", reason("SocketTimeoutException"))
+        assertEquals("tls_failed", reason("SSLHandshakeException"))
+        assertEquals("connection_failed", reason("SocketException"))
+        // An HTTP answer keeps its own reason.
+        assertEquals(
+            "not_found",
+            PlaybackFailure.from(MediaServerFailure("Remote media unavailable", 404), "resolving")
+                .reason,
+        )
+    }
+
+    @Test
+    fun aFileGoneFromTheShareIsNotFound() {
+        for (status in listOf(0xC0000034, 0xC000003A, 0xC000000F, 0xC00000CC)) {
+            val smb =
+                IOException(
+                    "Read failed",
+                    org.codelibs.jcifs.smb.impl.SmbException(status.toInt(), false),
+                )
+            val failure = PlaybackFailure.from(smb)
+            assertEquals("not_found", failure.reason)
+            assertEquals("SMB 0x%08X".format(status.toInt()), failure.sourceCode)
+        }
+        val other =
+            PlaybackFailure.from(
+                org.codelibs.jcifs.smb.impl.SmbException(0xC00000B5.toInt(), false)
+            )
+        assertNotEquals("not_found", other.reason)
+    }
+}

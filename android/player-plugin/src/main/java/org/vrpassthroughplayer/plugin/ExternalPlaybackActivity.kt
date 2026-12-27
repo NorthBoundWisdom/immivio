@@ -7,7 +7,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
-import android.provider.OpenableColumns
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
@@ -57,21 +56,19 @@ class ExternalPlaybackActivity : Activity() {
                 val uri = Uri.parse(request.uri)
                 val descriptor =
                     if (request.scheme == "content") {
-                        contentResolver
-                            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                            ?.use {
-                                if (it.moveToFirst())
-                                    name =
-                                        it.getString(0)
-                                            .orEmpty()
-                                            .filterNot(Char::isISOControl)
-                                            .take(256)
-                            }
+                        name =
+                            ExternalPlaybackContract.title(name, request.scheme) {
+                                    StorageDocumentReader.displayName(contentResolver, uri)
+                                        ?.filterNot(Char::isISOControl)
+                                        ?.take(256)
+                                        ?.takeUnless { it.contains("://") }
+                                }
+                                .orEmpty()
                         contentResolver.openFileDescriptor(uri, "r")
                             ?: error("Provider unavailable")
                     } else {
                         val file = File(java.net.URI(request.uri))
-                        if (name == "Video") name = file.name.take(256)
+                        if (name.isBlank() || name == "Video") name = file.name.take(256)
                         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                     }
                 cleanup = { descriptor.close() }
@@ -121,6 +118,7 @@ class ExternalPlaybackActivity : Activity() {
                             name.ifBlank { "Video" },
                             target,
                             origin,
+                            request,
                             owned,
                         )
                     startActivity(PlayerLaunchIntent.forContext(this))
@@ -174,8 +172,14 @@ internal object ExternalPlaybackPending {
     private val expiry = Runnable { leases.expire() }
 
     @Synchronized
-    fun offer(title: String, target: String, origin: String, cleanup: () -> Unit): String {
-        val key = leases.offerOrigin(title, target, origin, cleanup)
+    fun offer(
+        title: String,
+        target: String,
+        origin: String,
+        request: ExternalPlaybackRequest? = null,
+        cleanup: () -> Unit,
+    ): String {
+        val key = leases.offerRequest(title, target, origin, request, cleanup)
         handler.removeCallbacks(expiry)
         handler.postDelayed(expiry, 60000)
         return key
@@ -183,6 +187,10 @@ internal object ExternalPlaybackPending {
 
     fun poll(): String =
         leases.claim()?.let { (uri, title) ->
-            JSONObject().put("uri", uri).put("title", title).toString()
+            JSONObject()
+                .put("uri", uri)
+                .put("title", title)
+                .put("start_ms", leases.request(uri)?.startMs ?: 0)
+                .toString()
         } ?: "{}"
 }

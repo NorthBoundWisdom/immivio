@@ -40,14 +40,14 @@ class SidecarAudioTest {
     @Test
     fun titlesNameTheTrack() {
         assertEquals(
-            SidecarAudio.CLONE_TITLE,
+            "4k2.com@sivr00434_8k_part1.si.mix.m4a",
             SidecarAudio.title(video, "4k2.com@sivr00434_8k_part1.si.mix.m4a"),
         )
         assertEquals(
-            "commentary",
+            "4k2.com@sivr00434_8k_part1.commentary.M4A",
             SidecarAudio.title(video, "4k2.com@sivr00434_8k_part1.commentary.M4A"),
         )
-        assertEquals("M4A", SidecarAudio.title("a.mkv", "a.m4a"))
+        assertEquals("a.m4a", SidecarAudio.title("a.mkv", "a.m4a"))
     }
 
     @Test

@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SubtitleEncodingTest {
-    // Detection fixtures adapted from Thru3D 0.16.5 (GPL-3.0).
+    // Detection fixtures adapted from Immivio 0.16.5 (GPL-3.0).
     private fun detect(bytes: ByteArray) = SubtitleCharsetDetector.detect(bytes)
 
     private fun decode(bytes: ByteArray, choice: String = "auto", language: String = "") =
@@ -172,5 +172,25 @@ class SubtitleEncodingTest {
                 detect = SubtitleCharsetDetector::detect,
             )
         }
+    }
+
+    @Test
+    fun srtWhoseFirstCueHasNoNumberGetsOne() {
+        // User file: UTF-16LE, credit cue written straight onto a timing line.
+        val source =
+            "00:00:33,520 --> 00:00:40,520\r\n翻译BY：UncleWind\r\n\r\n1\r\n00:00:50,520 --> 00:00:53,520\r\n越过山\r\n"
+        val decoded =
+            decode(("﻿" + source).toByteArray(Charsets.UTF_16LE)).bytes.toString(Charsets.UTF_8)
+        assertEquals("0\r\n$source", decoded)
+        assertEquals(
+            "\n0\n00:00:01.000 --> 00:00:02.000\nA\n",
+            SubtitleEncoding.withSrtIndex("\n00:00:01.000 --> 00:00:02.000\nA\n"),
+        )
+        for (unchanged in
+            listOf(
+                "1\n00:00:01,000 --> 00:00:02,000\nA\n",
+                "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nA\n",
+                smi("A"),
+            )) assertEquals(unchanged, SubtitleEncoding.withSrtIndex(unchanged))
     }
 }

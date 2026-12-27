@@ -31,7 +31,10 @@ internal class AccountManager(private val host: () -> Activity?) {
         val provider: String,
         val accountId: String,
     ) : AccountSessionGuard() {
-        val inputs = listOf("name", "base", "username", "password").associateWith { AccountInput() }
+        val inputs =
+            listOf("name", "base", "username", "password", "client").associateWith {
+                AccountInput()
+            }
         @Volatile var state = "form"
         var error = ""
         var busy = false
@@ -99,6 +102,10 @@ internal class AccountManager(private val host: () -> Activity?) {
                         ),
                 )
                 s.set("username", s.old?.username ?: "")
+                s.set(
+                    "client",
+                    s.old?.client ?: data.optString("client", data.optString("clientName")),
+                )
             }
             if (kind == "discover") task(s) { discover(s, app) }
         } catch (_: Exception) {
@@ -281,7 +288,10 @@ internal class AccountManager(private val host: () -> Activity?) {
                                 )
                             s.error =
                                 when (e) {
-                                    is MediaServerFailure -> e.code
+                                    is MediaServerFailure ->
+                                        listOf(e.code, e.serverMessage)
+                                            .filter { it.isNotBlank() }
+                                            .joinToString(" — ")
 
                                     else -> "Unable to connect. Please retry."
                                 }
@@ -320,6 +330,7 @@ internal class AccountManager(private val host: () -> Activity?) {
                 s.provider,
                 old?.userId ?: "",
                 s.value("username").trim(),
+                MediaServerAccount.clientName(s.value("client")),
             )
         val secret = s.value("password")
         val sameLogin =

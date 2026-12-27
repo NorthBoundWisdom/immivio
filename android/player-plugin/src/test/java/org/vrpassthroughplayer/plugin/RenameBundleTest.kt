@@ -20,10 +20,10 @@ class RenameBundleTest {
                 ),
             )
         assertEquals(
-            setOf("旅行.mp4", "旅行.zh.srt", "旅行.si.mix.m4a", "旅行.idx"),
+            setOf("旅行.mp4", "旅行.jpg", "旅行.idx"),
             bundle.moves.map { it.to }.toSet(),
         )
-        assertFalse(bundle.moves.any { it.from == "Episode10.srt" || it.from.endsWith(".jpg") })
+        assertFalse(bundle.moves.any { it.from == "Episode10.srt" || it.from.endsWith(".zh.srt") })
     }
 
     @Test

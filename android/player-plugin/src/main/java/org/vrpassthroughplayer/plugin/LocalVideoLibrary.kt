@@ -29,6 +29,7 @@ internal class LocalVideoLibrary(
     private val host: () -> Activity?,
     private val emit: (Int, String) -> Unit,
 ) {
+    val documents = LocalStorageDocuments { host()?.applicationContext }
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "QuestLocalLibrary") }
     private val waiting = mutableListOf<Pair<Int, String>>() // main thread only
     private val permission =
@@ -165,6 +166,7 @@ internal class LocalVideoLibrary(
     fun browse(id: Int, path: String) {
         val activity = host() ?: return emit(id, state("error", "ACTIVITY_UNAVAILABLE"))
         watchStorage(activity.applicationContext)
+        if (documents.owns(path)) return list(id, path)
         if (grantWaiting || waiting.isNotEmpty()) {
             waiting.add(id to path)
             return
@@ -284,7 +286,17 @@ internal class LocalVideoLibrary(
         worker.execute {
             try {
                 val volumes = LocalStorageVolumes.roots(context)
-                val entries = if (path.isEmpty()) volumes else folder(path)
+                val entries =
+                    when {
+                        path.isEmpty() -> volumes
+                        documents.owns(path) -> {
+                            val location = StorageDocumentPolicy.parse(path)
+                            if (location.document.path.isEmpty())
+                                documents.tree.root(location.document.volume)
+                            else documents.tree.directory(path)
+                        }
+                        else -> folder(path, volumes)
+                    }
                 if (entries == null) {
                     val mounted =
                         (0 until volumes.length()).any {
@@ -358,25 +370,45 @@ internal class LocalVideoLibrary(
                     host()?.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
                         PackageManager.PERMISSION_GRANTED
 
+    private fun readOnly(path: String, roots: JSONArray): Boolean =
+        LocalStorageVolumePolicy.readOnlyPath(
+            path,
+            (0 until roots.length()).map {
+                val row = roots.getJSONObject(it)
+                row.getString("id") to (row.optBoolean("read_only") || row.optBoolean("removable"))
+            },
+        )
+
     fun renameFile(request: JSONObject, prepare: Boolean): JSONObject {
         val activity = host() ?: error("Storage device unavailable")
         val uri = Uri.parse(request.getString("uri"))
         require(uri.scheme == "file" && uri.authority.isNullOrEmpty())
         val roots = LocalStorageVolumes.roots(activity)
+        val folder = request.optBoolean("folder")
+        fun valid(file: File) =
+            if (folder) file.isDirectory && !java.nio.file.Files.isSymbolicLink(file.toPath())
+            else MediaDeletePolicy.regular(file)
         val file =
             MediaDeletePolicy.local(
                 File(uri.path ?: ""),
-                (0 until roots.length()).map { File(roots.getJSONObject(it).getString("id")) },
+                (0 until roots.length())
+                    .map { roots.getJSONObject(it).getString("id") }
+                    .filter { it.startsWith("/") }
+                    .map(::File),
+                folder,
             )
         check(
-            writable() && MediaDeletePolicy.regular(file) && file.parentFile?.canWrite() == true
+            !readOnly(file.path, roots) &&
+                writable() &&
+                valid(file) &&
+                file.parentFile?.canWrite() == true
         ) {
             "File deletion permission denied"
         }
         MediaDeletePolicy.unchanged(
             file.length(),
             file.lastModified(),
-            request.getLong("size"),
+            if (folder) file.length() else request.getLong("size"),
             request.getLong("modified"),
         )
         val parent = file.parentFile!!
@@ -385,11 +417,14 @@ internal class LocalVideoLibrary(
                 file.name,
                 request.getString("new_name"),
                 parent.list()?.toList() ?: error("File deletion permission denied"),
+                request.optBoolean("include_same_name", true),
+                folder,
+                allowHashAndPercent = true,
             )
         val expected = HashMap<String, Pair<Long, Long>>()
         val fingerprint = bundle.fingerprint { name ->
             val child = parent.resolve(name)
-            check(MediaDeletePolicy.regular(child) && child.canonicalPath == child.absolutePath) {
+            check(valid(child) && child.canonicalPath == child.absolutePath) {
                 "Folder contains unsupported links"
             }
             (child.length() to child.lastModified()).also { expected[name] = it }
@@ -407,7 +442,7 @@ internal class LocalVideoLibrary(
                 inspect = { move ->
                     fun matches(name: String): Boolean {
                         val child = parent.resolve(name)
-                        return MediaDeletePolicy.regular(child) &&
+                        return valid(child) &&
                             (child.length() to child.lastModified()) == expected.getValue(move.from)
                     }
 
@@ -438,7 +473,10 @@ internal class LocalVideoLibrary(
         val file =
             MediaDeletePolicy.local(
                 File(uri.path ?: ""),
-                (0 until roots.length()).map { File(roots.getJSONObject(it).getString("id")) },
+                (0 until roots.length())
+                    .map { roots.getJSONObject(it).getString("id") }
+                    .filter { it.startsWith("/") }
+                    .map(::File),
                 folder,
             )
         if (inspect) {
@@ -455,7 +493,7 @@ internal class LocalVideoLibrary(
                 }
             return JSONObject().put("exists", exists)
         }
-        check(writable() && file.parentFile?.canWrite() == true) {
+        check(!readOnly(file.path, roots) && writable() && file.parentFile?.canWrite() == true) {
             "File deletion permission denied"
         }
         if (folder) {
@@ -501,7 +539,8 @@ internal class LocalVideoLibrary(
         return JSONObject().put("deleted", true)
     }
 
-    private fun folder(path: String): JSONArray? {
+    private fun folder(path: String, volumes: JSONArray): JSONArray? {
+        val permitted = writable() && !readOnly(path, volumes)
         val directory = File(path)
         val children = directory.listFiles() ?: return null
         val result = JSONArray()
@@ -520,7 +559,7 @@ internal class LocalVideoLibrary(
                         .put("delete_uri", Uri.fromFile(it).toString())
                         .put(
                             "can_delete",
-                            writable() &&
+                            permitted &&
                                 directory.canWrite() &&
                                 it.canonicalPath == it.absolutePath,
                         )
@@ -532,12 +571,13 @@ internal class LocalVideoLibrary(
                         .put("kind", "video")
                         .put(
                             "can_delete",
-                            writable() &&
+                            permitted &&
                                 directory.canWrite() &&
                                 MediaDeletePolicy.regular(it) &&
                                 it.canonicalPath == it.absolutePath,
                         )
                         .put("delete_reason", "File deletion permission denied")
+                entry.put("can_rename", entry.optBoolean("can_delete"))
                 result.put(entry)
             }
         return result
@@ -547,6 +587,7 @@ internal class LocalVideoLibrary(
         JSONObject().put("source", "local").put("state", state).put("error", error).toString()
 
     fun close() {
+        documents.cancelQueries()
         closed = true
         volumeObservation?.let { runCatching { it.close() } }
         volumeObservation = null

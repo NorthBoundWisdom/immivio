@@ -2,26 +2,66 @@ package org.vrpassthroughplayer.plugin
 
 import java.io.BufferedInputStream
 import java.io.Closeable
+import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
-/** Random-access byte source (SMB or media servers). Each HTTP connection opens its own reader. */
+/** Random-access byte source (SMB or HTTP). Each HTTP connection opens its own reader. */
 internal interface StreamSource : Closeable {
     val size: Long
 
     fun open(): Reader
 
+    /** Audio lookahead may consume retained packets without waiting for origin IO. */
+    fun openAudio(): Reader = open()
+
+    /** Opt-in for an additional audio lookahead consumer; keeps the same byte address space. */
+    fun shareReadAhead(onRead: (Int) -> Unit = {}) {}
+
+    fun retainAudio(spans: List<AudioReadSpan>) {}
+
+    fun readSnapshot(): Map<String, Long> = emptyMap()
+
+    val sharedReadAheadActive: Boolean
+        get() = false
+
+    /** An independent source for the same bytes (a playback view outlives its parent), or null. */
+    fun fork(): StreamSource? = null
+
+    /** Reopenable byte sources that can carry the read cache and a playback view. */
+    val forkable: Boolean
+        get() = false
+
+    /**
+     * Each read is a request of its own, answered before the next one goes out (ReadAheadSource).
+     */
+    val requestPerRead: Boolean
+        get() = false
+
     override fun close() {}
 
     interface Reader : Closeable {
         fun read(offset: Long, buffer: ByteArray, length: Int): Int
+
+        fun counters(): Map<String, Long> = emptyMap()
     }
+}
+
+/** Optional capability: ordinary video, ISO and subtitle readers keep their existing ABI. */
+internal interface BoundedStreamReader : StreamSource.Reader {
+    fun setRangeEnd(endInclusive: Long)
+}
+
+/** A changing playlist supplies one immutable, request-scoped view for HTTP Range and body. */
+internal interface StreamSnapshotSource : StreamSource {
+    fun snapshot(): StreamSource
 }
 
 /**
@@ -31,10 +71,43 @@ internal interface StreamSource : Closeable {
 internal class LocalStreamServer(private val onPeak: (ConnectionCounts) -> Unit = {}) : Closeable {
     data class ConnectionCounts(val active: Int, val peak: Int)
 
+    private var peakConnections = 0
+
+    @Synchronized fun connectionCounts() = ConnectionCounts(clients.size, peakConnections)
+
     private val socket = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     private val sources = ConcurrentHashMap<String, StreamSource>()
-    private val clients = HashSet<Socket>()
-    private var peakConnections = 0
+    private val meters = ConcurrentHashMap<String, TransferMeter>()
+
+    private class Diagnostics {
+        private var sequence = 0L
+        private var success = 0L
+        private var failed = 0L
+        private var cause: PlaybackFailure? = null
+        val pace = ReadPacer()
+
+        @Synchronized fun begin() = ++sequence
+
+        @Synchronized
+        fun success(attempt: Long) {
+            success = maxOf(success, attempt)
+            if (attempt >= failed) cause = null
+        }
+
+        @Synchronized
+        fun fail(attempt: Long, value: PlaybackFailure) {
+            if (attempt > success && attempt >= failed) {
+                failed = attempt
+                cause = value
+            }
+        }
+
+        @Synchronized fun failure(): PlaybackFailure? = cause
+    }
+
+    private val diagnostics = ConcurrentHashMap<String, Diagnostics>()
+    private val traces = ConcurrentHashMap<String, ProxyRequestTrace>()
+    private val clients = ConcurrentHashMap.newKeySet<Socket>()
     private val pool = Executors.newCachedThreadPool {
         Thread(it, "QuestStreamServer").apply { isDaemon = true }
     }
@@ -50,20 +123,17 @@ internal class LocalStreamServer(private val onPeak: (ConnectionCounts) -> Unit 
                     } catch (_: Throwable) {
                         break
                     }
-                val newPeak =
-                    synchronized(clients) {
-                        if (closed) {
-                            runCatching { client.close() }
-                            return@execute
-                        }
+                synchronized(this@LocalStreamServer) {
+                    if (closed) runCatching { client.close() }
+                    else {
                         clients.add(client)
-                        pool.execute { serve(client) }
                         if (clients.size > peakConnections) {
                             peakConnections = clients.size
-                            ConnectionCounts(clients.size, peakConnections)
-                        } else null
+                            runCatching { onPeak(connectionCounts()) }
+                        }
+                        pool.execute { serve(client) }
                     }
-                newPeak?.let(onPeak)
+                }
             }
         }
     }
@@ -71,22 +141,230 @@ internal class LocalStreamServer(private val onPeak: (ConnectionCounts) -> Unit 
     /**
      * Returns http://127.0.0.1:port/<token>/<name> for MPV; the name only helps container probing.
      */
+    @Synchronized
     fun publish(source: StreamSource, name: String): String {
+        check(!closed)
         val token = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-        sources[token] = source
-        return "http://127.0.0.1:${socket.localPort}/$token/${
-            URLEncoder.encode(name, "UTF-8").replace("+", "%20")
-        }"
+        meters[token] = TransferMeter()
+        diagnostics[token] = Diagnostics()
+        traces[token] = ProxyRequestTrace()
+        sources[token] =
+            if ((source is HttpRangeStreamSource && source.size >= 0) || source.forkable) {
+                AdaptiveInterleaveSource(
+                    if (source.requestPerRead) ReadAheadSource(source) else source,
+                    meters[token],
+                )
+            } else source
+        return "http://127.0.0.1:${socket.localPort}/$token/${URLEncoder.encode(name, "UTF-8").replace("+", "%20")}"
     }
 
+    private fun token(url: String) =
+        url.takeIf { it.startsWith("http://127.0.0.1:${socket.localPort}/") }
+            ?.substringAfter(":${socket.localPort}/")
+            ?.substringBefore('/')
+
+    fun hasSource(url: String): Boolean = token(url)?.let { sources.containsKey(it) } == true
+
+    fun progress(url: String): TransferMeter.Snapshot? = token(url)?.let { meters[it]?.snapshot() }
+
+    fun failure(url: String): PlaybackFailure? = token(url)?.let { diagnostics[it]?.failure() }
+
+    /**
+     * What the source answers, once it has refused every request of ReadPacer's schedule in a row.
+     */
+    fun refusal(url: String): PlaybackFailure? =
+        token(url)?.let { diagnostics[it] }?.takeIf { it.pace.refused() }?.failure()
+
+    /** The user jumped elsewhere in the file: ask for that at once. */
+    fun jumped(url: String) {
+        token(url)?.let { diagnostics[it]?.pace?.jumped() }
+    }
+
+    /** Upstream request state of a remote source (OriginReadState), empty for other sources. */
+    fun readState(url: String): Map<String, Long> =
+        token(url)?.let { key ->
+            (sources[key]?.readSnapshot()?.filterKeys { it.startsWith("origin_") } ?: emptyMap()) +
+                (traces[key]?.snapshot() ?: emptyMap()) +
+                (diagnostics[key]?.pace?.snapshot() ?: emptyMap())
+        } ?: emptyMap()
+
+    fun shareReadAhead(url: String) {
+        token(url)?.let { key -> sources[key]?.shareReadAhead { meters[key]?.add(it) } }
+    }
+
+    fun retainAudio(url: String, ranges: LongArray) {
+        val source = token(url)?.let { sources[it] } ?: return
+        if (ranges.isEmpty()) return
+        require(ranges.size % 2 == 0 && ranges.size <= 400000)
+        val spans = ArrayList<AudioReadSpan>(ranges.size / 2)
+        for (i in ranges.indices step 2) {
+            val start = ranges[i]
+            val end = ranges[i + 1]
+            require(
+                start >= 0 &&
+                    end > start &&
+                    end <= source.size &&
+                    (spans.isEmpty() || start >= spans.last().end)
+            )
+            spans.add(AudioReadSpan(start, end))
+        }
+        source.retainAudio(spans)
+    }
+
+    fun enableInterleaveCache(url: String): Boolean = enableInterleaveCache(url, emptyList())
+
+    /**
+     * Two readers a second or so apart in one film: MPV's and the one of an Insta360 recording's
+     * second lens.
+     */
+    fun sharePairedReads(url: String): Boolean =
+        token(url)?.let {
+            (sources[it] as? AdaptiveInterleaveSource)?.enable(
+                windowBytes = PAIRED_WINDOW_BYTES,
+                readAhead = true,
+                paired = true,
+            )
+        } ?: false
+
+    fun enableInterleaveCache(url: String, audioChunks: List<AudioReadSpan>): Boolean =
+        token(url)?.let {
+            (sources[it] as? AdaptiveInterleaveSource)?.enable(audioChunks)
+        } ?: false
+
+    fun interleaveCacheStats(url: String): Map<String, Long>? =
+        token(url)?.let {
+            when (val source = sources[it]) {
+                is AdaptiveInterleaveSource -> source.stats()
+                is Mp4PlaybackSource -> source.stats()
+                else -> null
+            }
+        }
+
+    /** Independent ownership: releasing the old decoder cannot close this input. */
+    fun playbackView(url: String, layout: Mp4PlaybackLayout): String? {
+        if (closed) return null
+        val parent = token(url)?.let { sources[it] } ?: return null
+        val fork =
+            when (parent) {
+                is AdaptiveInterleaveSource -> parent.forkOrigin()
+                is Mp4PlaybackSource -> parent.forkOrigin()
+                else -> null
+            } ?: return null
+        return try {
+            require(fork.size == layout.originalSize)
+            val meter = TransferMeter()
+            // A view asks for a frame's bytes at a time. Where every read waits out a round trip
+            // (SMB), 10 s of film then
+            // took 20 s to read at 15 ms each, and half a second with a few blocks on their way.
+            val source =
+                Mp4PlaybackSource(
+                    if (fork.requestPerRead) ReadAheadSource(fork) else fork,
+                    layout,
+                ) {
+                    meter.add(it)
+                }
+            (publish(source, "playback.mp4") + "?immivio_interleaved=1").also {
+                meters[token(it)!!] = meter
+            }
+        } catch (error: Exception) {
+            fork.close()
+            throw error
+        }
+    }
+
+    /** Retain the same read cache while the foreground player changes files. */
+    @Synchronized
+    fun retain(url: String): String? {
+        val parent = token(url) ?: return null
+        val source = sources[parent] ?: return null
+        if (closed) return null
+        val key = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+        sources[key] = source
+        meters[key] = meters[parent] ?: TransferMeter()
+        diagnostics[key] = Diagnostics()
+        traces[key] = ProxyRequestTrace()
+        return "http://127.0.0.1:${socket.localPort}/$key/${url.substringAfterLast('/')}"
+    }
+
+    @Synchronized
     fun revoke(url: String) {
-        sources.remove(url.substringAfter(":${socket.localPort}/").substringBefore('/'))?.close()
+        token(url)?.let { key ->
+            meters.remove(key)
+            val source = sources.remove(key)
+            diagnostics.remove(key)
+            traces.remove(key)
+            if (source != null && sources.values.none { it === source }) source.close()
+        }
     }
 
-    fun connectionCounts(): ConnectionCounts =
-        synchronized(clients) { ConnectionCounts(clients.size, peakConnections) }
+    private fun record(token: String, source: StreamSource, attempt: Long, error: Exception) {
+        if (
+            !closed &&
+                sources[token] === source &&
+                !Thread.currentThread().isInterrupted &&
+                !PlaybackFailure.cancelled(error)
+        ) {
+            val failure = PlaybackFailure.from(error, "reading")
+            diagnostics[token]?.fail(attempt, failure)
+        }
+    }
 
-    private fun serve(client: Socket) = client.use {
+    private fun read(
+        token: String,
+        source: StreamSource,
+        reader: StreamSource.Reader,
+        offset: Long,
+        buffer: ByteArray,
+        length: Int,
+    ): Int {
+        val state = diagnostics[token]
+        val attempt = state?.begin() ?: 0
+        try {
+            val count = reader.read(offset, buffer, length)
+            if (count <= 0)
+                throw PlaybackFailureException(
+                    PlaybackFailure(
+                        "stream_interrupted",
+                        "reading",
+                        "Upstream stream ended before the requested range",
+                    )
+                )
+            state?.success(attempt) // A late failure from an older seek cannot undo this recovery.
+            return count
+        } catch (error: Exception) {
+            record(token, source, attempt, error)
+            throw error
+        }
+    }
+
+    /**
+     * Holds a request back until its source may be asked again. False when the player dropped it
+     * meanwhile: a jump or a close ends its connection, which this read notices.
+     */
+    private fun awaitTurn(
+        client: Socket,
+        input: InputStream,
+        token: String,
+        pace: ReadPacer,
+    ): Boolean {
+        while (!closed && sources.containsKey(token)) {
+            val left = pace.waitMs()
+            if (left <= 0) {
+                client.soTimeout = 30_000
+                return true
+            }
+            client.soTimeout = left.coerceIn(1, 250).toInt()
+            try {
+                if (input.read() < 0) return false
+            } catch (_: SocketTimeoutException) {}
+        }
+        return false
+    }
+
+    private fun serve(client: Socket): Unit = client.use {
+        var trace: ProxyRequestTrace? = null
+        var traceEnd = -1L
+        var traceNext = -1L
         try {
             client.soTimeout = 30_000
             val input = BufferedInputStream(client.getInputStream())
@@ -103,18 +381,20 @@ internal class LocalStreamServer(private val onPeak: (ConnectionCounts) -> Unit 
             val parts = request.split(' ')
             val output = client.getOutputStream()
             if (parts.size < 3 || parts[0] !in setOf("GET", "HEAD"))
-                return respond(
-                    output,
-                    405,
-                    "Method Not Allowed",
-                )
+                return respond(output, 405, "Method Not Allowed")
+            val token = parts[1].trimStart('/').substringBefore('/')
+            val registered = sources[token] ?: return respond(output, 404, "Not Found")
             val source =
-                sources[parts[1].trimStart('/').substringBefore('/')]
-                    ?: return respond(
-                        output,
-                        404,
-                        "Not Found",
-                    )
+                try {
+                    (registered as? StreamSnapshotSource)?.snapshot() ?: registered
+                } catch (_: Exception) {
+                    return respond(output, 502, "Bad Gateway")
+                }
+            val meter = meters[token]
+            if (source is HttpRangeStreamSource && source.size < 0) {
+                serveSequential(source, token, parts[0], output)
+                return
+            }
             val range =
                 parseRange(headers["range"], source.size)
                     ?: return respond(
@@ -123,8 +403,22 @@ internal class LocalStreamServer(private val onPeak: (ConnectionCounts) -> Unit 
                         "Range Not Satisfiable",
                         "Content-Range: bytes */${source.size}\r\n",
                     )
-            val (start, end) = range
+            val start = range.first
             val partial = headers.containsKey("range")
+            val bounded =
+                headers["range"]?.substringAfter('=')?.trim()?.let {
+                    !it.startsWith('-') && !it.endsWith('-')
+                } == true
+            // A cached audio packet must not start another CDN read merely
+            // because the transient curl client requested 32 MiB after it.
+            // MPV's bounded curl requests resume at the advertised Range end.
+            // Unbounded FFmpeg HTTP reads can interpret an early response end
+            // as EOF. Only bounded clients (MPV curl) can resume this segment.
+            val end =
+                if (bounded)
+                    (source as? AdaptiveInterleaveSource)?.responseEnd(start, range.second)
+                        ?: range.second
+                else range.second
             val head =
                 StringBuilder()
                     .append("HTTP/1.1 ")
@@ -148,47 +442,122 @@ internal class LocalStreamServer(private val onPeak: (ConnectionCounts) -> Unit 
                 output.write(responseHead)
                 return
             }
+            val pace = diagnostics[token]?.pace
+            if (pace != null && !awaitTurn(client, input, token, pace)) return
+            val asked = pace?.now() ?: 0
+            fun refused(error: Exception) {
+                if (!PlaybackFailure.cancelled(error))
+                    pace?.failed(asked, PlaybackFailure.from(error, "reading").httpStatus)
+            }
+            trace = traces[token]?.also { it.begin(start) }
+            traceEnd = end
+            traceNext = start
+            val opening = diagnostics[token]?.begin() ?: 0
             val opened =
                 try {
                     source.open()
-                } catch (_: Exception) {
+                } catch (error: Exception) {
+                    record(token, source, opening, error)
+                    refused(error)
                     return respond(output, 502, "Bad Gateway")
                 }
             opened.use { reader ->
-                val buffer = ByteArray(512 * 1024)
+                if (reader is BoundedStreamReader) reader.setRangeEnd(end)
+                val buffer =
+                    ByteArray(if (reader is UpstreamMeteredReader) 64 * 1024 else 512 * 1024)
                 var offset = start
                 // Validate the upstream status/range before committing a successful HTTP response.
                 val first =
                     try {
-                        reader.read(
+                        read(
+                            token,
+                            source,
+                            reader,
                             offset,
                             buffer,
                             minOf(buffer.size.toLong(), end - offset + 1).toInt(),
                         )
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        refused(error)
                         return respond(output, 502, "Bad Gateway")
                     }
+                pace?.delivered()
                 if (first <= 0) return respond(output, 502, "Bad Gateway")
+                if (reader !is UpstreamMeteredReader && !source.sharedReadAheadActive)
+                    meter?.add(first)
                 output.write(responseHead)
                 output.write(buffer, 0, first)
                 offset += first
+                trace?.sent(first, offset)
+                traceNext = offset
                 while (offset <= end && !closed) {
                     val count =
-                        reader.read(
+                        read(
+                            token,
+                            source,
+                            reader,
                             offset,
                             buffer,
                             minOf(buffer.size.toLong(), end - offset + 1).toInt(),
                         )
                     if (count <= 0) break
+                    if (reader !is UpstreamMeteredReader && !source.sharedReadAheadActive)
+                        meter?.add(count)
                     output.write(buffer, 0, count)
                     offset += count
+                    trace?.sent(count, offset)
+                    traceNext = offset
                 }
                 output.flush()
             }
         } catch (_: Throwable) {
             // Client seeks close connections mid-body; that is normal for MPV.
         } finally {
-            synchronized(clients) { clients.remove(client) }
+            clients.remove(client)
+            trace?.finish(traceNext, traceEnd)
+        }
+    }
+
+    private fun serveSequential(
+        source: HttpRangeStreamSource,
+        token: String,
+        method: String,
+        output: OutputStream,
+    ) {
+        val headers =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: none\r\nConnection: close\r\n\r\n"
+                .toByteArray()
+        if (method == "HEAD") {
+            output.write(headers)
+            return
+        }
+        val attempt = diagnostics[token]?.begin() ?: 0
+        var sentHeaders = false
+        try {
+            source.withSequentialBody { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (!closed) {
+                    val count = input.read(buffer)
+                    if (count < 0) {
+                        mediaRequire(sentHeaders, "Invalid media response")
+                        diagnostics[token]?.success(attempt)
+                        break
+                    }
+                    try {
+                        if (!sentHeaders) {
+                            output.write(headers)
+                            sentHeaders = true
+                        }
+                        output.write(buffer, 0, count)
+                    } catch (_: java.io.IOException) {
+                        return@withSequentialBody
+                    } // decoder closed this request
+                    meters[token]?.add(count)
+                }
+            }
+        } catch (error: Exception) {
+            record(token, source, attempt, error)
+            if (!sentHeaders) respond(output, 502, "Bad Gateway")
         }
     }
 
@@ -210,23 +579,32 @@ internal class LocalStreamServer(private val onPeak: (ConnectionCounts) -> Unit 
         }
     }
 
+    @Synchronized
     override fun close() {
-        val connected =
-            synchronized(clients) {
-                if (closed) return
-                closed = true
-                clients.toList().also { clients.clear() }
-            }
+        closed = true
         try {
             socket.close()
         } catch (_: Throwable) {}
         pool.shutdownNow()
-        connected.forEach { runCatching { it.close() } }
-        sources.values.forEach { runCatching { it.close() } }
+        // ConcurrentHashMap's weakly consistent size/iterator can disagree. Kotlin
+        // toList() optimizes size==1 by calling next() without hasNext(), racing a
+        // completed client. Iterate the concurrent set directly during shutdown.
+        clients.forEach { runCatching { it.close() } }
+        clients.clear()
+        sources.values.distinct().forEach { runCatching { it.close() } }
+        diagnostics.clear()
+        traces.clear()
         sources.clear()
+        meters.clear()
     }
 
     companion object {
+        /**
+         * 0.6 s of the fastest recordings (200 Mbit/s), which two readers with one read-ahead stay
+         * within.
+         */
+        private const val PAIRED_WINDOW_BYTES = 16 * 1024 * 1024
+
         /**
          * Inclusive [start, end] for a single "bytes=" range, whole file when absent; null if
          * unsatisfiable.

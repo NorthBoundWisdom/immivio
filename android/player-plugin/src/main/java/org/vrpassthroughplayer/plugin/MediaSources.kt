@@ -62,6 +62,7 @@ internal class MediaSources(
         SmbLibrary(context() ?: error("Activity unavailable")) { streams() }
     }
     private val smb by smbOwner
+    private val externalStreams = ExternalPlaybackStreams(::streams)
     private val mediaServers = MediaServerLibrary(::context, ::streams, ::nextId, emit = emit)
 
     fun reportPlayback(json: String): Boolean = mediaServers.reportPlayback(json)
@@ -183,7 +184,11 @@ internal class MediaSources(
                 } catch (error: Exception) {
                     result()
                         .put("state", "error")
-                        .put("error", error.message ?: "SMB unavailable")
+                        .put(
+                            "error",
+                            SmbClientPolicy.nameFailure(error)
+                                ?: PlaybackErrors.safe(error.message).ifBlank { "SMB unavailable" },
+                        )
                         .toString()
                 } finally {
                     if (lock?.isHeld == true) lock.release()
@@ -222,11 +227,20 @@ internal class MediaSources(
             work = {
                 val response =
                     try {
-                        result().put("state", "ready").put("entries", smb.browse(serverId, path))
+                        result()
+                            .put("state", "ready")
+                            .put("entries", smb.browse(serverId, path))
+                            .put("servers", smb.serversJson())
                     } catch (error: Exception) {
                         result()
                             .put("state", "error")
-                            .put("error", error.message ?: "SMB unavailable")
+                            .put(
+                                "error",
+                                SmbClientPolicy.nameFailure(error)
+                                    ?: PlaybackErrors.safe(error.message).ifBlank {
+                                        "SMB unavailable"
+                                    },
+                            )
                     }
                 response.toString()
             },
@@ -417,11 +431,46 @@ internal class MediaSources(
         when {
             uri.startsWith("externalvideo://") ->
                 ExternalPlaybackPending.leases.target(uri).let {
-                    if (it.startsWith("file:")) java.io.File(java.net.URI(it)).path else it
+                    when {
+                        it.startsWith("file:") -> java.io.File(java.net.URI(it)).path
+                        it.startsWith("http:", true) || it.startsWith("https:", true) ->
+                            externalStreams.publish(
+                                ExternalPlaybackPending.leases.request(uri)
+                                    ?: error("External playback expired"),
+                                uri,
+                            )
+                        else -> it
+                    }
                 }
+            local.documents.owns(uri) -> {
+                check(local.documents.tree.authorized(uri)) { "Storage access unavailable" }
+                streams()
+                    .publish(
+                        DocumentStreamSource(
+                            context() ?: error("Activity unavailable"),
+                            android.net.Uri.parse(uri),
+                        ),
+                        StorageDocumentPolicy.parse(uri).document.path.substringAfterLast('/'),
+                    )
+            }
             uri.startsWith("medialib://") -> mediaServers.playable(uri)
             uri.startsWith("smb://") -> smb.stream(uri)
-            uri.startsWith("http://") || uri.startsWith("https://") -> dlna.playable(uri)
+            uri.startsWith("dlna://") || uri.startsWith("http://") || uri.startsWith("https://") ->
+                if (!dlna.known(uri)) uri
+                else {
+                    val resolved = java.net.URI(dlna.playable(uri))
+                    val source = HttpRangeStreamSource.dlna(resolved)
+                    try {
+                        streams()
+                            .publish(
+                                source,
+                                resolved.path.substringAfterLast('/').ifBlank { "video" },
+                            )
+                    } catch (error: Exception) {
+                        source.close()
+                        throw error
+                    }
+                }
             else -> uri
         }
 
@@ -532,6 +581,7 @@ internal class MediaSources(
     }
 
     fun close() {
+        externalStreams.close()
         stopped = true
         ExternalPlaybackPending.leases.close()
         mediaServers.close()

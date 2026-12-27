@@ -101,21 +101,27 @@ internal object StrmFile {
                 val unc = value.replace('\\', '/').removePrefix("//")
                 return checked(
                     URI("smb", unc.substringBefore('/'), "/" + unc.substringAfter('/', ""), null)
-                        .toASCIIString()
+                        .mediaAsciiString()
                 )
             }
             if (Regex("^[A-Za-z][A-Za-z0-9+.-]*:").containsMatchIn(value)) return checked(value)
             val base = URI(origin.replace(" ", "%20"))
             when (base.scheme) {
                 "http",
-                "https" -> checked(base.resolve(URI(value.replace(" ", "%20"))).toASCIIString())
+                "https" -> checked(base.resolve(URI(value.replace(" ", "%20"))).mediaAsciiString())
                 "file" -> {
                     val path =
                         normalized(base.path.substringBeforeLast('/'), value.replace('\\', '/'), 0)
-                    URI("file", "", path, null).toASCIIString()
+                    URI("file", "", path, null).mediaAsciiString()
                 }
                 "content" ->
-                    if (value.startsWith("/")) checked(URI("file", "", value, null).toASCIIString())
+                    if (
+                        base.authority == StorageDocumentPolicy.AUTHORITY &&
+                            base.rawPath.startsWith("/tree/")
+                    )
+                        StorageDocumentPolicy.relative(origin, value)
+                    else if (value.startsWith("/"))
+                        checked(URI("file", "", value, null).mediaAsciiString())
                     else reject("STRM_RELATIVE_PATH_UNAVAILABLE")
                 "smb" -> {
                     // A leading slash is the mount/share root. '..' cannot escape that root.
@@ -128,7 +134,7 @@ internal object StrmFile {
                             relative.trimStart('/'),
                             1,
                         )
-                    checked(URI(base.scheme, base.authority, path, null).toASCIIString())
+                    checked(URI(base.scheme, base.authority, path, null).mediaAsciiString())
                 }
                 else -> reject("STRM_RELATIVE_PATH_UNAVAILABLE")
             }
@@ -184,7 +190,7 @@ internal object StrmFile {
             "content" -> if (uri.authority.isNullOrEmpty()) reject("STRM_INVALID_ADDRESS")
             else -> reject("STRM_UNSUPPORTED_ADDRESS")
         }
-        return uri.scheme.lowercase() + uri.toASCIIString().substring(uri.scheme.length)
+        return uri.scheme.lowercase() + uri.mediaAsciiString().substring(uri.scheme.length)
     }
 
     /**

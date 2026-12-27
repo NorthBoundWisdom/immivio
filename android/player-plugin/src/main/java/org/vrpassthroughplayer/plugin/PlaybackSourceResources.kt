@@ -34,13 +34,17 @@ internal class PlaybackSourceResources(private val releaseNetwork: (String) -> U
         val source = Uri.parse(uri)
         return when (source.scheme) {
             "file" -> source.path ?: error("Local file path unavailable")
-            "externalvideo" -> network(uri)
+            "externalvideo",
+            "dlna",
             "smb",
             "medialib",
             "http",
             "https" ->
                 network(uri).also { location ->
-                    if (source.scheme in setOf("medialib", "smb"))
+                    if (
+                        source.scheme in setOf("medialib", "smb", "dlna") ||
+                            (location != uri && location.startsWith("http://127.0.0.1:"))
+                    )
                         synchronized(this) {
                             if (closed) {
                                 releaseNetwork(location)
@@ -51,6 +55,20 @@ internal class PlaybackSourceResources(private val releaseNetwork: (String) -> U
                 }
 
             else -> {
+                if (
+                    uri.startsWith("content://" + StorageDocumentPolicy.AUTHORITY + "/tree/") &&
+                        runCatching { StorageDocumentPolicy.parse(uri) }.isSuccess
+                ) {
+                    val location = network(uri)
+                    synchronized(this) {
+                        if (closed) {
+                            releaseNetwork(location)
+                            error("Playback source closed")
+                        }
+                        networkLease = location
+                    }
+                    return location
+                }
                 val fd =
                     context.contentResolver.openFileDescriptor(source, "r")
                         ?: error("Local document descriptor unavailable")

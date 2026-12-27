@@ -105,6 +105,7 @@ internal object SmbRecovery {
                 it is CancellationException ||
                     it is InterruptedException ||
                     it is SmbAuthException ||
+                    it is SmbNames.Unanswered ||
                     it is InterruptedIOException && it !is SocketTimeoutException
             }
         )

@@ -20,10 +20,7 @@ internal class XbvrClient(
 
     private fun get(path: String, body: JSONObject? = null) =
         JSONObject(
-            String(
-                http.bytes(account.endpoint(path), 4 * 1024 * 1024, body),
-                Charsets.UTF_8,
-            )
+            String(http.bytes(account.endpoint(path), 4 * 1024 * 1024, body), Charsets.UTF_8)
         )
 
     private fun scene(id: String): JSONObject {
@@ -56,11 +53,7 @@ internal class XbvrClient(
         body.put("sort", sort + if (request.optString("direction") == "ASC") "_asc" else "_desc")
         if (request.has("watched")) body.put("isWatched", request.getBoolean("watched"))
         for ((local, remote) in
-            listOf(
-                "tags" to "tags",
-                "performers" to "cast",
-                "studios" to "sites",
-            )) {
+            listOf("tags" to "tags", "performers" to "cast", "studios" to "sites")) {
             val values = JSONArray()
             for (negative in listOf(false, true)) {
                 val selected =
@@ -76,14 +69,7 @@ internal class XbvrClient(
                     )
                     values.put(
                         (if (negative) "!"
-                        else if (
-                            local == "tags" &&
-                                request.optBoolean(
-                                    "all_tags",
-                                    true,
-                                )
-                        )
-                            "&"
+                        else if (local == "tags" && request.optBoolean("all_tags", true)) "&"
                         else "") + name
                     )
                 }
@@ -91,13 +77,7 @@ internal class XbvrClient(
             body.put(remote, values)
         }
         val data = get("api/scene/list", body)
-        return JSONObject()
-            .put(
-                "entries",
-                JSONArray(data.getJSONArray("scenes").objects().map(::summary)),
-            )
-            .put("total", data.getInt("results"))
-            .put("page", page)
+        return data.getJSONArray("scenes").mediaPage(data.getInt("results"), page, "id", ::summary)
     }
 
     override fun candidates(request: JSONObject): JSONObject {
@@ -132,17 +112,36 @@ internal class XbvrClient(
             .put("page", page)
     }
 
-    private fun video(data: JSONObject) =
+    private fun videos(data: JSONObject) =
         (data.optJSONArray("file") ?: JSONArray())
             .objects()
             .filter { it.optString("type") == "video" }
             .sortedWith(
                 compareByDescending<JSONObject> { it.optInt("video_width") }
-                    .thenBy {
-                        it.optLong("id")
-                    }
+                    .thenBy { it.optLong("id") }
             )
-            .firstOrNull()
+
+    private fun video(data: JSONObject) = videos(data).firstOrNull()
+
+    private fun fileUri(file: JSONObject) =
+        account.endpoint("api/dms/file/${file.getLong("id")}?dnt=1")
+
+    /**
+     * The widest file XBVR can still read. A scene keeps listing a file whose volume went away, and
+     * the file endpoint then answers 404; the scene's other copies are asked in turn.
+     */
+    private fun readable(files: List<JSONObject>): JSONObject {
+        if (files.size < 2) return files.first()
+        for (file in files.take(4)) {
+            try {
+                http.release(http.openVideo(fileUri(file), "bytes=0-0"))
+                return file
+            } catch (error: MediaServerFailure) {
+                if (error.httpStatus != 404) return file
+            }
+        }
+        return files.first()
+    }
 
     private fun summary(data: JSONObject): JSONObject {
         val id = data.getLong("id").toString()
@@ -199,7 +198,8 @@ internal class XbvrClient(
 
     override fun stream(id: String): MediaStreamLink {
         val data = scene(id)
-        val file = video(data) ?: throw MediaServerFailure("Video unavailable")
+        val file =
+            videos(data).ifEmpty { throw MediaServerFailure("Video unavailable") }.let(::readable)
         val captions =
             (data.optJSONArray("file") ?: JSONArray())
                 .objects()
@@ -207,15 +207,7 @@ internal class XbvrClient(
                     it.optString("type") == "subtitles" &&
                         it.optLong("id") > 0 &&
                         it.optString("filename").substringAfterLast('.', "").lowercase() in
-                            setOf(
-                                "srt",
-                                "ass",
-                                "ssa",
-                                "vtt",
-                                "smi",
-                                "sami",
-                                "sub",
-                            )
+                            setOf("srt", "ass", "ssa", "vtt", "smi", "sami", "sub")
                 }
                 .distinctBy { it.getLong("id") }
                 .sortedBy { it.optString("filename").lowercase() }
@@ -251,7 +243,7 @@ internal class XbvrClient(
                 )
             }
         return MediaStreamLink(
-            account.endpoint("api/dms/file/${file.getLong("id")}?dnt=1"),
+            fileUri(file),
             file.getLong("id").toString() +
                 ":" +
                 file.optLong("size") +
@@ -259,6 +251,7 @@ internal class XbvrClient(
                 file.optString("updated_at"),
             captions,
             audio,
+            file.optString("filename"),
         )
     }
 }

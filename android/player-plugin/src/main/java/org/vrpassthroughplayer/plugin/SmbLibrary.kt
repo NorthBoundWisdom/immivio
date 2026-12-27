@@ -7,6 +7,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.File
+import java.net.URI
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -17,7 +20,6 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.codelibs.jcifs.smb.CIFSContext
 import org.codelibs.jcifs.smb.config.PropertyConfiguration
-import org.codelibs.jcifs.smb.context.BaseContext
 import org.codelibs.jcifs.smb.impl.NtlmPasswordAuthenticator
 import org.codelibs.jcifs.smb.impl.SmbFile
 import org.codelibs.jcifs.smb.impl.SmbRandomAccessFile
@@ -31,9 +33,31 @@ import org.json.JSONObject
  * can seek.
  */
 internal class SmbLibrary(
-    private val context: Context,
+    private val store: File,
+    private val nsdManager: () -> NsdManager,
     private val streams: () -> LocalStreamServer,
+    private val multicast: () -> AutoCloseable? = { null },
+    private val identify: (String, Int, Int) -> SmbIdentity? = SmbIdentity::ask,
+    find: ((SmbLocate.Wanted, () -> Boolean) -> SmbLocate.Found?)? = null,
 ) {
+    constructor(
+        context: Context,
+        streams: () -> LocalStreamServer,
+    ) : this(
+        File(context.filesDir, "smb_servers.json"),
+        { context.getSystemService(Context.NSD_SERVICE) as NsdManager },
+        streams,
+        {
+            (context.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager)
+                ?.createMulticastLock("QuestSmbLocate")
+                ?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+                ?.let { AutoCloseable { it.release() } }
+        },
+    )
+
     private object TransportCleanup {
         // Bound concurrent transport cleanup and queue size. Saturation applies backpressure
         // to readers instead of leaking contexts or starting unbounded close threads.
@@ -49,6 +73,17 @@ internal class SmbLibrary(
             )
     }
 
+    fun close() {
+        synchronized(contexts) { contexts.keys.toList() }.forEach(::closeConnections)
+    }
+
+    enum class Login {
+        GUEST,
+        ANONYMOUS,
+        ACCOUNT,
+    }
+
+    /** [computer]: the name the server gave itself when it last worked, see [SmbHome]. */
     data class Server(
         val id: String,
         val name: String,
@@ -56,16 +91,57 @@ internal class SmbLibrary(
         val domain: String,
         val user: String,
         val password: String,
-    )
+        val anonymous: Boolean = false,
+        val computer: String = "",
+    ) {
+        val login
+            get() =
+                when {
+                    user.isNotEmpty() -> Login.ACCOUNT
+                    anonymous -> Login.ANONYMOUS
+                    else -> Login.GUEST
+                }
 
-    @Volatile private var closed = false
-    private val store = File(context.filesDir, "smb_servers.json")
-    private val contexts = HashMap<String, SmbConnection<CIFSContext>>()
+        fun newContext(preview: Boolean = false, home: SmbHome? = null): CIFSContext {
+            val properties = SmbClientPolicy.properties(login != Login.ACCOUNT)
+            if (preview) {
+                properties.setProperty("jcifs.client.responseTimeout", "1100")
+                properties.setProperty("jcifs.client.connTimeout", "750")
+                properties.setProperty("jcifs.client.soTimeout", "1100")
+                properties.setProperty("jcifs.client.maxRequestRetries", "1")
+            }
+            // Splits name@domain and domain\name by itself.
+            val account =
+                NtlmPasswordAuthenticator(domain, user, password).takeIf { login == Login.ACCOUNT }
+            val base =
+                SmbNames.context(
+                    PropertyConfiguration(properties),
+                    host,
+                    preview,
+                    home,
+                    account?.userDomain.orEmpty(),
+                )
+            return when (login) {
+                Login.GUEST -> base.withGuestCredentials()
+                Login.ANONYMOUS -> base.withAnonymousCredentials()
+                Login.ACCOUNT -> base.withCredentials(account)
+            }
+        }
+    }
+
+    // An alternate login must never inherit a session from the rejected one.
+    private val contexts = HashMap<String, MutableMap<Login, SmbConnection<CIFSContext>>>()
+    // By record and address: one that moved is found under both, an edited record starts afresh.
+    private val homes = HashMap<Pair<String, String>, SmbHome>()
+    private val find = find ?: ::locate
+    /** Servers asked for their own name since the app started. */
+    private val introduced = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun records() = if (store.isFile) JSONArray(store.readText()) else JSONArray()
 
     @Synchronized
     fun servers(): List<Server> {
-        if (!store.isFile) return emptyList()
-        val array = JSONArray(store.readText())
+        val array = records()
         return (0 until array.length())
             .map { array.getJSONObject(it) }
             .map {
@@ -76,6 +152,8 @@ internal class SmbLibrary(
                     it.optString("domain"),
                     it.optString("user"),
                     it.optString("password_sealed").takeIf(String::isNotEmpty)?.let(::unseal) ?: "",
+                    it.optBoolean("anonymous"),
+                    it.optString("computer"),
                 )
             }
     }
@@ -98,111 +176,327 @@ internal class SmbLibrary(
     fun save(request: JSONObject): String {
         val host = SmbClientPolicy.address(request.getString("host"))
         val id = request.optString("id").ifEmpty { UUID.randomUUID().toString() }
-        val previous = servers().firstOrNull { it.id == id }
+        val saved = servers()
+        val previous = saved.firstOrNull { it.id == id }
         val password = request.optString("password").ifEmpty { previous?.password ?: "" }
+        val user = request.optString("user")
+        val anonymous =
+            user.isEmpty() && previous?.login == Login.ANONYMOUS && previous.host.equals(host, true)
         val updated =
-            servers().filter { it.id != id } +
+            saved.filter { it.id != id } +
                 Server(
                     id,
                     request.optString("name").ifEmpty { host },
                     host,
                     request.optString("domain"),
-                    request.optString("user"),
+                    user,
                     password,
+                    anonymous,
+                    previous?.computer?.takeIf { previous.host.equals(host, true) }.orEmpty(),
                 )
         write(updated)
-        synchronized(contexts) { contexts.remove(id) }?.close()
+        closeConnections(id)
         return id
     }
 
     @Synchronized
     fun remove(id: String) {
         write(servers().filter { it.id != id })
-        synchronized(contexts) { contexts.remove(id) }?.close()
+        closeConnections(id)
     }
 
     private fun write(list: List<Server>) {
         val array = JSONArray()
-        for (s in list) array.put(
-            JSONObject()
-                .put("id", s.id)
-                .put("name", s.name)
-                .put("host", s.host)
-                .put("domain", s.domain)
-                .put("user", s.user)
-                .put("password_sealed", if (s.password.isEmpty()) "" else seal(s.password))
-        )
+        for (s in list) array.put(record(s))
+        writeRecords(array)
+    }
+
+    private fun record(s: Server) =
+        JSONObject()
+            .put("id", s.id)
+            .put("name", s.name)
+            .put("host", s.host)
+            .put("domain", s.domain)
+            .put("user", s.user)
+            .put("anonymous", s.login == Login.ANONYMOUS)
+            .put("password_sealed", if (s.password.isEmpty()) "" else seal(s.password))
+            .apply { if (s.computer.isNotEmpty()) put("computer", s.computer) }
+
+    private fun writeRecords(array: JSONArray) {
         val temporary = File(store.parentFile, store.name + ".tmp")
         temporary.writeText(array.toString())
-        check(temporary.renameTo(store)) { "SMB server list write failed" }
+        Files.move(
+            temporary.toPath(),
+            store.toPath(),
+            StandardCopyOption.ATOMIC_MOVE,
+            StandardCopyOption.REPLACE_EXISTING,
+        )
     }
 
     private fun server(id: String) =
         servers().firstOrNull { it.id == id } ?: error("Unknown SMB server")
 
-    private fun cifs(server: Server): CIFSContext = connection(server).get()
+    internal fun cifs(server: Server): CIFSContext = connection(server).get()
 
     private fun connection(server: Server): SmbConnection<CIFSContext> =
         synchronized(contexts) {
-            check(!closed) { "SMB library closed" }
-            contexts.getOrPut(server.id) {
-                SmbConnection(
-                    create = {
-                        val base =
-                            BaseContext(
-                                PropertyConfiguration(
-                                    SmbClientPolicy.properties(server.user.isEmpty())
-                                )
-                            )
-                        if (server.user.isEmpty()) base.withGuestCredentials()
-                        else
-                            base.withCredentials(
-                                NtlmPasswordAuthenticator(
-                                    server.domain,
-                                    server.user,
-                                    server.password,
-                                )
-                            )
-                    },
-                    dispose = { current ->
-                        // JCIFS transport close may block. A request deadline must not wait on it.
-                        TransportCleanup.executor.execute { runCatching { current.close() } }
-                    },
-                )
-            }
+            contexts
+                .getOrPut(server.id) { mutableMapOf() }
+                .getOrPut(server.login) {
+                    val home = home(server)
+                    SmbConnection(
+                        create = { server.newContext(home = home) },
+                        dispose = {
+                            home?.doubt()
+                            closeLater(it)
+                        },
+                    )
+                }
         }
 
-    fun retire(id: String) {
-        synchronized(contexts) { contexts[id] }?.retireCurrent()
+    /** Null for a server that is not followed when its address changes. */
+    private fun home(server: Server): SmbHome? =
+        synchronized(homes) {
+            val key = server.id to SmbNames.host(server.host)
+            homes[key]
+                ?: SmbHome.of(
+                        server.host,
+                        server.name,
+                        server.computer,
+                        { wanted, stop ->
+                            // Another saved server is never this one, even if both still carry the
+                            // maker's default name.
+                            find(
+                                wanted.copy(avoid = wanted.avoid + addresses(except = server.id)),
+                                stop,
+                            )
+                        },
+                    )
+                    ?.also { homes[key] = it }
+        }
+
+    @Synchronized
+    private fun addresses(except: String): Set<String> =
+        records().let { all ->
+            (0 until all.length())
+                .map { all.getJSONObject(it) }
+                .filter { it.getString("id") != except }
+                .map { SmbNames.host(it.getString("host")) }
+                .toSet()
+        }
+
+    private fun locate(wanted: SmbLocate.Wanted, stop: () -> Boolean): SmbLocate.Found? {
+        val lans = DlnaClient.lanInterfaces()
+        if (lans.isEmpty()) return null
+        return runCatching { multicast() }
+            .getOrNull()
+            .use {
+                SmbLocate.search(
+                    wanted,
+                    SmbLocate.sources(wanted, lans) { services(wanted.display) },
+                    stop,
+                    reachable = { SmbLocate.onLan(it, lans) },
+                    identify = identify,
+                )
+            }
     }
 
-    fun close() {
-        val previous =
-            synchronized(contexts) {
-                closed = true
-                contexts.values.toList().also { contexts.clear() }
+    /**
+     * After a successful read: keep the address the server was found at, or learn its own name for
+     * next time.
+     */
+    private fun settle(server: Server) {
+        val home = home(server) ?: return
+        home.proven()
+        home.move()?.let { (from, to) ->
+            synchronized(homes) { homes[server.id to to] = home }
+            // The read has succeeded; full storage only means searching again after a restart.
+            runCatching { rememberAddress(server.id, from, to, home.computer) }
+        }
+        if (home.computer.isEmpty() && introduced.add("${server.id} ${home.current}"))
+            SmbLocate.daemon {
+                val address = home.current
+                identify(address, SmbNames.port(server.host), 2000)
+                    ?.computer
+                    ?.takeIf(String::isNotEmpty)
+                    ?.let { name ->
+                        if (home.current == address) {
+                            home.computer = name
+                            rememberAddress(server.id, address, address, name)
+                        }
+                    }
             }
-        previous.forEach { it.close() }
+    }
+
+    /**
+     * The same server, so an in-progress copy or a listed file stays valid. A record edited
+     * meanwhile wins.
+     */
+    @Synchronized
+    private fun rememberAddress(id: String, from: String, to: String, computer: String) {
+        val array = records()
+        val row =
+            (0 until array.length())
+                .map { array.getJSONObject(it) }
+                .firstOrNull {
+                    it.getString("id") == id && SmbNames.host(it.getString("host")) == from
+                } ?: return
+        row.put("host", to + row.getString("host").removePrefix(from)).put("computer", computer)
+        writeRecords(array)
+        if (from != to) SmbLanScan.log("smb move: saved the new address")
+    }
+
+    /** The saved address, for noticing that a read has just replaced it. */
+    @Synchronized
+    fun host(id: String): String =
+        records().let { all ->
+            (0 until all.length())
+                .map { all.getJSONObject(it) }
+                .firstOrNull { it.getString("id") == id }
+                ?.optString("host")
+                .orEmpty()
+        }
+
+    private fun closeConnections(id: String) {
+        synchronized(homes) { homes.keys.removeAll { it.first == id } }
+        synchronized(contexts) { contexts.remove(id) }?.values?.forEach { it.close() }
+    }
+
+    /**
+     * Closing a pool whose server went silent can block on its transport; never on a request
+     * thread.
+     */
+    private fun closeLater(context: CIFSContext) {
+        TransportCleanup.executor.execute { runCatching { context.close() } }
+    }
+
+    /** A listing outlived its deadline: drop the pool so the next request reconnects. */
+    fun retire(id: String) {
+        synchronized(contexts) { contexts[id]?.values?.toList() }?.forEach { it.retireCurrent() }
+    }
+
+    /** Only read-only entry points may try the other passwordless identity. */
+    internal fun <T> readWithLogin(
+        server: Server,
+        stage: String,
+        discovered: Boolean = false,
+        read: (Server) -> T,
+    ): T {
+        fun checkActive() {
+            if (Thread.currentThread().isInterrupted)
+                throw java.io.InterruptedIOException("SMB connection cancelled")
+        }
+        fun attempt(candidate: Server): T {
+            checkActive()
+            val label = "smb stage=$stage saved=${!discovered} login=${candidate.login}"
+            try {
+                val result = read(candidate)
+                checkActive()
+                if (discovered || candidate.login != server.login || stage != "file")
+                    SmbLanScan.log("$label ready")
+                return result
+            } catch (error: Exception) {
+                SmbLanScan.log("$label failed ${SmbClientPolicy.failureChain(error)}")
+                throw error
+            }
+        }
+        var selected = server
+        val result =
+            try {
+                attempt(server)
+            } catch (error: Exception) {
+                if (server.login == Login.ACCOUNT || !SmbClientPolicy.needsCredentials(error))
+                    throw error
+                selected = server.copy(anonymous = !server.anonymous)
+                attempt(selected)
+            }
+        if (discovered || selected.login != server.login) rememberLogin(selected, discovered)
+        // The read has succeeded; nothing after it may spoil that.
+        runCatching { settle(server) }
+        return result
+    }
+
+    /** Do not recreate a removed server or overwrite credentials edited during a slow listing. */
+    @Synchronized
+    private fun rememberLogin(selected: Server, discovered: Boolean) {
+        if (Thread.currentThread().isInterrupted)
+            throw java.io.InterruptedIOException("SMB connection cancelled")
+        val array = records()
+        val rows = (0 until array.length()).map { array.getJSONObject(it) }
+        if (discovered) {
+            check(
+                rows.none {
+                    it.getString("id") == selected.id ||
+                        it.getString("host").equals(selected.host, true)
+                }
+            ) {
+                "SMB server already saved. Refresh to retry"
+            }
+            writeRecords(array.put(record(selected)))
+        } else {
+            val row =
+                rows.firstOrNull {
+                    it.getString("id") == selected.id &&
+                        it.getString("host") == selected.host &&
+                        it.optString("user").isEmpty()
+                } ?: throw java.io.InterruptedIOException("SMB account changed")
+
+            row.put("anonymous", selected.anonymous)
+            writeRecords(array)
+        }
     }
 
     /** path "" lists shares; otherwise "share/dir/...". Folders first, then video files. */
-    fun browse(id: String, path: String): JSONArray {
+    fun browse(id: String, path: String, subtitlesOnly: Boolean = false): JSONArray {
         val server = server(id)
+        val stage = if (path.isEmpty() && '/' !in server.host) "shares" else "directory"
+        return readWithLogin(server, stage) { browse(it, path, subtitlesOnly) }
+    }
+
+    /** Probe a selected discovery result before saving it. Never replace an existing account. */
+    fun connectDiscovered(request: JSONObject, probeId: String): JSONObject {
+        val host = SmbClientPolicy.address(request.getString("host"))
+        val existing = servers().firstOrNull { it.host.equals(host, ignoreCase = true) }
+        val candidate =
+            existing
+                ?: Server(probeId, request.optString("name").ifEmpty { host }, host, "", "", "")
+        try {
+            val entries =
+                readWithLogin(candidate, "shares", discovered = existing == null) {
+                    browse(it, "", false)
+                }
+            return JSONObject()
+                .put("server_id", candidate.id)
+                .put("path", "")
+                .put("entries", entries)
+                .put("servers", serversJson())
+        } finally {
+            if (existing == null) closeConnections(candidate.id)
+        }
+    }
+
+    private fun browse(server: Server, path: String, subtitlesOnly: Boolean): JSONArray {
+        val id = server.id
+
         val clean = path.trim('/')
         val url = "smb://${server.host}/" + if (clean.isEmpty()) "" else "$clean/"
         return connection(server).read { current ->
             val entries = JSONArray()
-            SmbFile(url, current).use { directory ->
+            SmbClientPolicy.file(url, current).use { directory ->
                 val children = directory.listFiles()
                 try {
+                    // A folder's name ends in a slash here: it is nobody's main file.
+                    val names = children.map { it.name }
+                    val left = MediaKinds.macCompanions(names)
                     for (child in
                         children.sortedWith(
                             compareBy({ !it.isDirectory }, { it.name.lowercase() })
                         )) {
-                        if (Thread.currentThread().isInterrupted)
-                            throw java.io.InterruptedIOException("SMB listing cancelled")
                         val name = child.name.trimEnd('/')
-                        if (name.endsWith("$")) continue // administrative shares
+                        if (!child.isDirectory && name in left) continue
+                        if (child.isDirectory && MediaKinds.hiddenFolder(name)) continue
+                        if (clean.isEmpty() && '/' !in server.host && name.endsWith("$"))
+                            continue // hidden shares
                         val childPath = if (clean.isEmpty()) name else "$clean/$name"
                         if (child.isDirectory)
                             entries.put(
@@ -213,36 +507,73 @@ internal class SmbLibrary(
                                     .put("modified", child.lastModified().takeIf { it > 0 } ?: -1)
                                     .put("delete_uri", "smb://$id/$childPath")
                                     .put(
+                                        "can_rename",
+                                        clean.isNotEmpty() &&
+                                            child.attributes and 0x401 == 0 &&
+                                            runCatching {
+                                                MediaDeletePolicy.smbPath(
+                                                    childPath,
+                                                    true,
+                                                    forRename = true,
+                                                )
+                                            }
+                                                .isSuccess,
+                                    )
+                                    .put(
                                         "can_delete",
-                                        clean.isNotEmpty() && child.attributes and 0x401 == 0,
+                                        clean.isNotEmpty() &&
+                                            child.attributes and 0x401 == 0 &&
+                                            runCatching {
+                                                MediaDeletePolicy.smbPath(childPath, true)
+                                            }
+                                                .isSuccess,
                                     )
                                     .put(
                                         "delete_reason",
                                         "File deletion unavailable for this source",
                                     )
                             )
-                        else if (MediaKinds.supported(name))
+                        else if (
+                            if (subtitlesOnly) SidecarSubtitles.supportedFile(name)
+                            else MediaKinds.listedFileName(name)
+                        ) {
+                            val kind = MediaKinds.fileNameKind(name)
                             entries.put(
                                 JSONObject()
                                     .put("id", childPath)
                                     .put("title", name)
-                                    .put("kind", "video")
+                                    .put("kind", kind)
                                     .put("container", false)
                                     .put("size", child.length())
-                                    .put("uri", "smb://$id/$childPath")
+                                    .put(
+                                        "uri",
+                                        if (subtitlesOnly)
+                                            URI("smb", id, "/$childPath", null).mediaAsciiString()
+                                        else "smb://$id/$childPath",
+                                    )
                                     .put("modified", child.lastModified().takeIf { it > 0 } ?: -1)
                                     .put(
                                         "can_delete",
                                         child.attributes and
                                             org.codelibs.jcifs.smb.SmbConstants.ATTR_READONLY ==
                                             0 &&
+                                            runCatching { MediaDeletePolicy.smbPath(childPath) }
+                                                .isSuccess,
+                                    )
+                                    .put(
+                                        "can_rename",
+                                        child.attributes and 0x401 == 0 &&
                                             runCatching {
-                                                MediaDeletePolicy.smbPath(childPath)
+                                                MediaDeletePolicy.smbPath(
+                                                    childPath,
+                                                    forRename = true,
+                                                )
                                             }
                                                 .isSuccess,
                                     )
                                     .put("delete_reason", "File is read-only")
                             )
+                        }
                     }
                 } finally {
                     children.forEach { runCatching { it.close() } }
@@ -256,40 +587,70 @@ internal class SmbLibrary(
         val rest = request.getString("uri").removePrefix("smb://")
         val id = rest.substringBefore('/')
         val server = server(id)
-        val path = MediaDeletePolicy.smbPath(rest.substringAfter('/'))
+        val folder = request.optBoolean("folder")
+        val path = MediaDeletePolicy.smbPath(rest.substringAfter('/'), folder, forRename = true)
         val parent = path.substringBeforeLast('/')
+        val name = path.substringAfterLast('/')
         val context = cifs(server)
+        val directoryUrl = "smb://${server.host}/$parent/"
+        fun sibling(name: String): SmbFile = SmbClientPolicy.file(directoryUrl + name, context)
         val names =
-            SmbFile("smb://${server.host}/$parent/", context).use {
-                it.list().map { name -> name.trimEnd('/') }
+            SmbClientPolicy.file(directoryUrl, context).use { directory ->
+                val children = directory.listFiles()
+                try {
+                    children
+                        .filter {
+                            (if (folder) it.isDirectory else it.isFile) &&
+                                it.attributes and 0x400 == 0
+                        }
+                        .map { it.name.trimEnd('/') }
+                } finally {
+                    children.forEach { it.close() }
+                }
             }
         val bundle =
-            RenameBundle(path.substringAfterLast('/'), request.getString("new_name"), names)
+            RenameBundle(
+                name,
+                request.getString("new_name"),
+                names,
+                request.optBoolean("include_same_name", true),
+                folder = folder,
+                allowHashAndPercent = true,
+            )
+        for (move in bundle.moves) sibling(move.to).use {
+            check(!it.exists()) { "A file with that name already exists" }
+        }
         val expected = HashMap<String, Pair<Long, Long>>()
         val fingerprint = bundle.fingerprint { name ->
-            MediaDeletePolicy.smbPath("$parent/$name", true)
-            SmbFile("smb://${server.host}/$parent/$name", context).use { child ->
-                check(child.isFile && child.attributes and 0x401 == 0) { "File is read-only" }
+            MediaDeletePolicy.smbPath("$parent/$name", true, forRename = true)
+            sibling(name).use { child ->
+                check(
+                    (if (folder) child.isDirectory else child.isFile) &&
+                        child.attributes and 0x401 == 0
+                ) {
+                    "File is read-only"
+                }
                 (child.length() to child.lastModified()).also { expected[name] = it }
             }
         }
-        SmbFile(
-                "smb://${server.host}/$path",
-                context,
+        sibling(name).use {
+            MediaDeletePolicy.unchanged(
+                it.length(),
+                it.lastModified(),
+                if (folder) it.length() else request.getLong("size"),
+                request.getLong("modified"),
             )
-            .use {
-                MediaDeletePolicy.unchanged(
-                    it.length(),
-                    it.lastModified(),
-                    request.getLong("size"),
-                    request.getLong("modified"),
-                )
+        }
+        val preview =
+            bundle.preview().apply {
+                for (i in 0 until length()) getJSONObject(i).apply {
+                    put("old_uri", "smb://$id/$parent/${getString("from")}")
+                    put("new_uri", "smb://$id/$parent/${getString("to")}")
+                    put("size", expected.getValue(getString("from")).first)
+                }
             }
         if (prepare)
-            return JSONObject()
-                .put("preview", true)
-                .put("plan", fingerprint)
-                .put("moves", bundle.preview())
+            return JSONObject().put("preview", true).put("plan", fingerprint).put("moves", preview)
         check(fingerprint == request.optString("plan")) {
             "Folder changed; check its contents again"
         }
@@ -297,28 +658,24 @@ internal class SmbLibrary(
             .execute(
                 inspect = { move ->
                     fun state(name: String): Pair<Boolean, Boolean> =
-                        SmbFile("smb://${server.host}/$parent/$name", context).use { child ->
+                        sibling(name).use { child ->
                             val exists = child.exists()
                             exists to
                                 (exists &&
-                                    child.isFile &&
+                                    (if (folder) child.isDirectory else child.isFile) &&
                                     (child.length() to child.lastModified()) ==
                                         expected.getValue(move.from))
                         }
-
                     val old = state(move.from)
                     val new = state(move.to)
                     if (old.second && !new.first) 0 else if (new.second && !old.first) 1 else -1
                 }
             ) { from, to ->
-                SmbFile("smb://${server.host}/$parent/$from", context).use { source ->
-                    SmbFile(
-                            "smb://${server.host}/$parent/$to",
-                            context,
-                        )
-                        .use { destination -> source.renameTo(destination) }
+                sibling(from).use { source ->
+                    sibling(to).use { destination -> source.renameTo(destination) }
                 }
             }
+            .put("moves", preview)
             .put("new_uri", "smb://$id/$parent/${bundle.moves[0].to}")
             .put("new_title", bundle.moves[0].to)
     }
@@ -330,7 +687,7 @@ internal class SmbLibrary(
         val server = server(rest.substringBefore('/'))
         val folder = request.optBoolean("folder")
         val path = MediaDeletePolicy.smbPath(rest.substringAfter('/'), folder)
-        SmbFile("smb://${server.host}/$path", cifs(server)).use { file ->
+        SmbClientPolicy.file("smb://${server.host}/$path", cifs(server)).use { file ->
             if (inspect) return JSONObject().put("exists", file.exists())
             if (folder) {
                 val entries = ArrayList<DeleteTree.Entry>()
@@ -356,11 +713,7 @@ internal class SmbLibrary(
                                 val name = child.name.trimEnd('/')
                                 require(
                                     name.isNotEmpty() &&
-                                        name !in
-                                            setOf(
-                                                ".",
-                                                "..",
-                                            ) &&
+                                        name !in setOf(".", "..") &&
                                         !name.contains('/')
                                 )
                                 visit(
@@ -386,7 +739,8 @@ internal class SmbLibrary(
                     }) {
                     val childPath = path + if (entry.path.isEmpty()) "" else "/${entry.path}"
                     try {
-                        SmbFile("smb://${server.host}/$childPath", cifs(server)).use { child ->
+                        SmbClientPolicy.file("smb://${server.host}/$childPath", cifs(server)).use {
+                            child ->
                             check(child.attributes and 0x401 == 0)
                             org.codelibs.jcifs.smb.impl.SingleMediaDelete.delete(
                                 child,
@@ -422,11 +776,9 @@ internal class SmbLibrary(
             org.codelibs.jcifs.smb.impl.SingleMediaDelete.delete(file)
         }
         // A fresh locator bypasses JCIFS's positive existence cache.
-        SmbFile(
-                "smb://${server.host}/$path",
-                cifs(server),
-            )
-            .use { check(!it.exists()) { "Delete result needs checking" } }
+        SmbClientPolicy.file("smb://${server.host}/$path", cifs(server)).use {
+            check(!it.exists()) { "Delete result needs checking" }
+        }
         return JSONObject().put("deleted", true)
     }
 
@@ -442,25 +794,18 @@ internal class SmbLibrary(
         if (folder.isEmpty() && !server.host.contains('/')) return emptyList()
         val video = path.substringAfterLast('/')
         val names =
-            connection(server).read { current ->
-                SmbFile(
-                        "smb://${server.host}/" + if (folder.isEmpty()) "" else "$folder/",
-                        current,
-                    )
-                    .use { directory ->
-                        directory.list().map { it.trimEnd('/') }
-                    }
-            }
+            SmbClientPolicy.file(
+                    "smb://${server.host}/" + if (folder.isEmpty()) "" else "$folder/",
+                    cifs(server),
+                )
+                .use { directory ->
+                    directory.list().map { it.trimEnd('/') }
+                }
         return SidecarAudio.select(video, names).map {
             SidecarAudio.Track(
                 stream(
                     "smb://${rest.substringBefore('/')}/" +
-                        listOf(
-                                folder,
-                                it,
-                            )
-                            .filter(String::isNotEmpty)
-                            .joinToString("/")
+                        listOf(folder, it).filter(String::isNotEmpty).joinToString("/")
                 ),
                 SidecarAudio.title(video, it),
             )
@@ -476,7 +821,7 @@ internal class SmbLibrary(
         if (folder.isEmpty() && !server.host.contains('/')) return org.json.JSONArray()
         val names =
             connection(server).read { current ->
-                SmbFile(
+                SmbClientPolicy.file(
                         "smb://${server.host}/" + if (folder.isEmpty()) "" else "$folder/",
                         current,
                     )
@@ -496,54 +841,162 @@ internal class SmbLibrary(
         )
     }
 
-    fun sidecarSubtitles(uri: String): List<SidecarSubtitles.Track> {
+    fun sidecarSubtitles(
+        uri: String,
+        skip: (SidecarSubtitles.Track) -> Boolean = { false },
+    ): List<SidecarSubtitles.Track> {
         val rest = uri.removePrefix("smb://")
-        val id = rest.substringBefore('/')
-        val server = server(id)
+        val server = server(rest.substringBefore('/'))
         val path = rest.substringAfter('/')
         val folder = path.substringBeforeLast('/', "")
         if (folder.isEmpty() && !server.host.contains('/')) return emptyList()
         val directory = "smb://${server.host}/" + if (folder.isEmpty()) "" else "$folder/"
-        return smbSubtitleTracks(path.substringAfterLast('/'), directory, connection(server)) {
-            source,
-            name ->
+        return smbSubtitleTracks(
+            path.substringAfterLast('/'),
+            directory,
+            connection(server),
+            skip,
+        ) { source, name ->
             streams().publish(source, name)
         }
     }
 
+    fun subtitleFiles(uri: String): List<String> {
+        val rest = uri.removePrefix("smb://")
+        val selected = server(rest.substringBefore('/'))
+        val folder = rest.substringAfter('/').substringBeforeLast('/', "")
+        require(folder.isNotEmpty() || selected.host.contains('/'))
+        return SmbClientPolicy.file(
+                "smb://${selected.host}/" + if (folder.isEmpty()) "" else "$folder/",
+                cifs(selected),
+            )
+            .use {
+                SidecarSubtitles.files(it.list().toList())
+            }
+    }
+
+    fun openSubtitleFile(uri: String, name: String): SidecarSubtitles.Track {
+        require(name in subtitleFiles(uri))
+        return SidecarSubtitles.Track(stream(uri.substringBeforeLast('/') + "/" + name), name)
+    }
+
     /** smb://<server id>/<share>/<path> -> loopback HTTP URL with Range support. */
-    fun stream(uri: String): String {
+    fun strmTarget(uri: String, origin: String): String =
+        StrmFile.smbTarget(
+            uri,
+            servers().map { it.id to it.host },
+            origin.removePrefix("smb://").substringBefore('/'),
+        )
+
+    fun readStrm(uri: String): ByteArray = StrmFile.read(source(uri))
+
+    fun strmOrigin(uri: String): String {
+        val rest = uri.removePrefix("smb://")
+        val host = server(rest.substringBefore('/')).host
+        val path =
+            listOf(host.substringAfter('/', ""), rest.substringAfter('/'))
+                .filter(String::isNotEmpty)
+                .joinToString("/")
+        return URI("smb", host.substringBefore('/'), "/$path", null).mediaAsciiString()
+    }
+
+    fun stream(uri: String): String = streams().publish(source(uri), uri.substringAfterLast('/'))
+
+    private fun source(uri: String): StreamSource {
         val rest = uri.removePrefix("smb://")
         val server = server(rest.substringBefore('/'))
         val path = rest.substringAfter('/')
         val url = "smb://${server.host}/$path"
-        val connection = connection(server)
-        return streams().publish(smbStreamSource(url, connection), path.substringAfterLast('/'))
+        // Recents and favorites can open an old guest record without browsing it first.
+        // Some servers list and measure a file for one passwordless identity and let only the other
+        // read it
+        // so probe one byte while the alternate identity is still available.
+        return readWithLogin(server, "file") { candidate ->
+            smbStreamSource(url, connection(candidate)).also {
+                if (candidate.login != Login.ACCOUNT) checkReadable(it)
+            }
+        }
+    }
+
+    fun thumbnailReader(uri: String): StreamSource.Reader {
+        val rest = uri.removePrefix("smb://")
+        val path = rest.substringAfter('/', "")
+        require(path.split('/').none { it.isEmpty() || it == "." || it == ".." } && '\\' !in path)
+        val server = server(rest.substringBefore('/'))
+        // A preview never waits on the browsing executor or retires its transport.
+        val (context, handle) =
+            readWithLogin(server, "file") { candidate ->
+                val context = candidate.newContext(preview = true, home = home(candidate))
+                try {
+                    context to smbReader("smb://${server.host}/$path", context)
+                } catch (error: Exception) {
+                    runCatching { context.close() }
+                    throw error
+                }
+            }
+        return object : StreamSource.Reader by handle {
+            private val closed = java.util.concurrent.atomic.AtomicBoolean()
+
+            override fun close() {
+                if (closed.compareAndSet(false, true))
+                    try {
+                        handle.close()
+                    } finally {
+                        context.close()
+                    }
+            }
+        }
     }
 
     /**
-     * SMB hosts seen within [timeoutMs]: mDNS _smb._tcp (NAS, macOS, Samba) plus WS-Discovery,
-     * which Windows uses instead of mDNS for its file shares. [{name, host}]
+     * SMB hosts seen within [timeoutMs]: mDNS _smb._tcp (NAS, macOS, Samba), WS-Discovery, which
+     * Windows uses instead of mDNS, and a TCP 445 sweep of the local subnet for Windows machines
+     * that keep WS-Discovery off (Public network, publication service stopped). Hosts without a
+     * name are named over NetBIOS. [{name, host}]
      */
     fun discover(timeoutMs: Long = 2500): JSONArray {
-        val windows = java.util.concurrent.FutureTask { wsDiscovery(timeoutMs.toInt()) }
-        val scan =
-            java.util.concurrent.FutureTask {
-                SmbLanScan.hosts(DlnaClient.lanInterfaces(), timeoutMs.toInt())
-            }
-        Thread(windows, "ImmivioSmbWsd").apply { isDaemon = true }.start()
-        Thread(scan, "ImmivioSmbScan").apply { isDaemon = true }.start()
+        val wsdHosts = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, String>>()
+        val windows = Thread { wsdHosts.addAll(wsDiscovery(timeoutMs.toInt())) }.apply { start() }
+        val open = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val sweep = Thread {
+            open.addAll(SmbLanScan.hosts(DlnaClient.lanInterfaces(), timeoutMs.toInt()))
+        }
+            .apply { start() }
         val found = mdns(timeoutMs)
-        val hosts = runCatching { scan.get(1000, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
-        scan.cancel(true)
-        val names = SmbLanScan.names(hosts, 600)
+        windows.join(timeoutMs + 1000)
+        sweep.join(timeoutMs + 1000)
         val seen =
             (0 until found.length()).map { found.getJSONObject(it).getString("host") }.toHashSet()
-        val wsd = runCatching { windows.get(500, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
-        windows.cancel(true)
-        for ((host, name) in wsd + hosts.map { it to (names[it] ?: it) }) if (seen.add(host))
-            found.put(JSONObject().put("name", name).put("host", host))
+        val mdnsCount = seen.size
+        val extra = LinkedHashMap<String, String>()
+        for ((host, name) in wsdHosts.toList()) if (host !in seen) extra.putIfAbsent(host, name)
+        for (host in open.toList()) if (host !in seen) extra.putIfAbsent(host, host)
+        val names = SmbLanScan.names(extra.filter { it.key == it.value }.keys, 800)
+        for ((host, name) in extra) found.put(
+            JSONObject().put("name", names[host] ?: name).put("host", host)
+        )
+        SmbLanScan.log(
+            "smb discover: mdns $mdnsCount, wsd ${wsdHosts.size}, 445 ${open.size}, listed ${found.length()}"
+        )
         return found
+    }
+
+    /** Servers announcing themselves as [label] now, as (label, address). */
+    private fun services(label: String): List<Pair<String, String>> {
+        val windows = java.util.concurrent.ConcurrentLinkedQueue<Pair<String, String>>()
+        val asking = Thread {
+            windows.addAll(wsDiscovery(1500))
+        }
+            .apply {
+                isDaemon = true
+                start()
+            }
+        val found = runCatching { mdns(1500, label) }.getOrElse { JSONArray() }
+        asking.join(1000)
+        return (0 until found.length())
+            .map { found.getJSONObject(it) }
+            .map { it.getString("name") to it.getString("host") } +
+            windows.map { (host, name) -> name to host }
     }
 
     /**
@@ -569,14 +1022,7 @@ internal class SmbLibrary(
                     if (lan != null) runCatching { socket.networkInterface = lan }
                     repeat(2) {
                         runCatching {
-                            socket.send(
-                                java.net.DatagramPacket(
-                                    probe,
-                                    probe.size,
-                                    group,
-                                    3702,
-                                )
-                            )
+                            socket.send(java.net.DatagramPacket(probe, probe.size, group, 3702))
                         }
                     }
                 }
@@ -608,9 +1054,12 @@ internal class SmbLibrary(
         return result.map { it.key to it.value }
     }
 
-    /** mDNS _smb._tcp hosts seen within [timeoutMs]: [{name, host}]. */
-    private fun mdns(timeoutMs: Long): JSONArray {
-        val nsd = context.getSystemService(Context.NSD_SERVICE) as NsdManager
+    /**
+     * mDNS _smb._tcp hosts seen within [timeoutMs]: [{name, host}]. [only]: resolve just this
+     * label.
+     */
+    private fun mdns(timeoutMs: Long, only: String? = null): JSONArray {
+        val nsd = nsdManager()
         val found = JSONArray()
         val seen = HashSet<String>()
         val pending = mutableListOf<NsdServiceInfo>()
@@ -635,7 +1084,9 @@ internal class SmbLibrary(
         try {
             nsd.stopServiceDiscovery(listener)
         } catch (_: Throwable) {}
-        for (info in synchronized(pending) { pending.toList() }) {
+        for (info in
+            synchronized(pending) { pending.toList() }
+                .filter { only == null || it.serviceName.equals(only, true) }) {
             val latch = CountDownLatch(1)
             @Suppress("DEPRECATION")
             nsd.resolveService(
@@ -650,12 +1101,7 @@ internal class SmbLibrary(
                         if (host != null && seen.add(host))
                             synchronized(found) {
                                 found.put(
-                                    JSONObject()
-                                        .put(
-                                            "name",
-                                            service.serviceName,
-                                        )
-                                        .put("host", host)
+                                    JSONObject().put("name", service.serviceName).put("host", host)
                                 )
                             }
                         latch.countDown()
@@ -714,56 +1160,81 @@ internal fun smbSubtitleTracks(
     video: String,
     directory: String,
     connection: SmbConnection<CIFSContext>,
+    skip: (SidecarSubtitles.Track) -> Boolean = { false },
     publish: (StreamSource, String) -> String,
 ): List<SidecarSubtitles.Track> {
-    fun folder(path: String) = directory + if (path.isEmpty()) "" else "$path/"
-    val listed = mutableMapOf<String, List<String>>()
+    fun url(path: String): String = directory + if (path.isEmpty()) "" else "$path/"
     return SidecarSubtitles.forDirectoryVideo(
         video,
+        skip = skip,
         list = { path ->
-            connection
-                .read { current ->
-                    SmbFile(folder(path), current).use { it.list().toList() }
-                }
-                .also { listed[path] = it }
+            connection.read { current ->
+                SmbClientPolicy.file(url(path), current).use { it.list().toList() }
+            }
         },
-        isDirectory = { parent, name -> listed[parent].orEmpty().contains("$name/") },
+        isDirectory = { _, entry -> entry.endsWith('/') },
         open = { path, name ->
-            val source = smbStreamSource(folder(path) + name, connection)
+            val source = smbStreamSource(url(path) + name, connection)
             if (source.size <= 0) null else SidecarSubtitles.Track(publish(source, name), name)
         },
     )
 }
 
-private fun smbStreamSource(url: String, connection: SmbConnection<CIFSContext>): StreamSource {
-    val size = connection.read { current -> SmbFile(url, current).use { it.length() } }
-    return object : StreamSource {
-        override val size = size
+private fun smbStreamSource(url: String, connection: SmbConnection<CIFSContext>): SmbStreamSource {
+    val size = connection.read { current -> SmbClientPolicy.file(url, current).use { it.length() } }
+    return SmbStreamSource(url, connection, size)
+}
 
-        override fun open(): StreamSource.Reader =
-            SmbRecoveringReader(connection) { current ->
-                val file = SmbFile(url, current)
-                val reader =
-                    try {
-                        SmbRandomAccessFile(file, "r")
-                    } catch (error: Exception) {
-                        runCatching { file.close() }
-                        throw error
-                    }
-                object : StreamSource.Reader {
-                    override fun read(offset: Long, buffer: ByteArray, length: Int): Int {
-                        reader.seek(offset)
-                        return reader.read(buffer, 0, length)
-                    }
+/** Throws what reading the file's first byte throws. */
+internal fun checkReadable(source: StreamSource) {
+    if (source.size <= 0) return
+    val reader = source.open()
+    try {
+        reader.read(0, ByteArray(1), 1)
+    } finally {
+        runCatching { reader.close() }
+    }
+}
 
-                    override fun close() {
-                        try {
-                            reader.close()
-                        } finally {
-                            file.close()
-                        }
-                    }
-                }
+/** Each reader opens its own SMB handle, so a fork reads the same file independently. */
+internal class SmbStreamSource(
+    private val url: String,
+    private val connection: SmbConnection<CIFSContext>,
+    override val size: Long,
+) : StreamSource {
+    override fun open(): StreamSource.Reader =
+        SmbRecoveringReader(connection) { smbReader(url, it) }
+
+    override val forkable
+        get() = true
+
+    override val requestPerRead
+        get() = true
+
+    override fun fork(): StreamSource = SmbStreamSource(url, connection, size)
+}
+
+private fun smbReader(url: String, context: CIFSContext): StreamSource.Reader {
+    val file = SmbClientPolicy.file(url, context)
+    val reader =
+        try {
+            SmbRandomAccessFile(file, "r")
+        } catch (error: Exception) {
+            runCatching { file.close() }
+            throw error
+        }
+    return object : StreamSource.Reader {
+        override fun read(offset: Long, buffer: ByteArray, length: Int): Int {
+            reader.seek(offset)
+            return reader.read(buffer, 0, length)
+        }
+
+        override fun close() {
+            try {
+                reader.close()
+            } finally {
+                file.close()
             }
+        }
     }
 }

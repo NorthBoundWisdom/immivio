@@ -6,10 +6,79 @@ import android.os.Environment
 import android.os.storage.StorageManager
 import android.provider.Settings
 import java.io.File
+import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
 
 internal object LocalStorageVolumePolicy {
+    fun readOnlyPath(path: String, volumes: List<Pair<String, Boolean>>): Boolean {
+        val candidate = File(path).canonicalPath.replace('\\', '/')
+        return volumes.any { (location, removable) ->
+            if (!removable || location.startsWith("content://")) return@any false
+            val root = File(location).canonicalPath.replace('\\', '/').trimEnd('/')
+            candidate == root || candidate.startsWith("$root/")
+        }
+    }
+
+    fun publicDirectory(directory: String?): Boolean =
+        directory != null &&
+            directory.startsWith("/storage/") &&
+            directory.split('/').none { it == "." || it == ".." }
+
+    /** Null means untested, so first-time permission requests cannot change a public entry ID. */
+    fun probeDirectoryReadability(
+        directory: String?,
+        removable: Boolean,
+        permission: Boolean,
+        probe: () -> Boolean,
+    ): Boolean? = if (removable && publicDirectory(directory) && permission) probe() else null
+
+    data class Access(val location: String, val documentOnly: Boolean)
+
+    /** A UUID identifies a registered mounted volume, not a grant or a guessed filesystem path. */
+    fun access(
+        state: String,
+        directory: String?,
+        uuid: String?,
+        removable: Boolean,
+        directoryReadable: Boolean? = null,
+    ): Access? {
+        if (!mounted(state)) return null
+        // A non-null StorageVolume.directory can still be a private /mnt/media_rw path.
+        if (
+            directory != null &&
+                (!removable || (publicDirectory(directory) && directoryReadable != false))
+        )
+            return Access(directory, false)
+        if (!removable || uuid == null || !Regex("[A-Za-z0-9-]{1,64}").matches(uuid)) return null
+        val root = StorageDocumentPolicy.id("$uuid:")
+        return Access(StorageDocumentPolicy.document(root, root), true)
+    }
+
+    /**
+     * Pin missing/private-path entries only; a permission-dependent probe failure is reversible.
+     */
+    class Discovery {
+        private val documentRoots = mutableMapOf<String, Access>()
+
+        @Synchronized
+        fun select(
+            state: String,
+            directory: String?,
+            uuid: String?,
+            removable: Boolean,
+            directoryReadable: Boolean? = null,
+        ): Access? {
+            val current =
+                access(state, directory, uuid, removable, directoryReadable) ?: return null
+            if (!removable || uuid == null) return current
+            val key = uuid.lowercase(Locale.ROOT)
+            if (current.documentOnly && !publicDirectory(directory))
+                documentRoots.putIfAbsent(key, current)
+            return documentRoots[key] ?: current
+        }
+    }
+
     fun mounted(state: String) = state == "mounted" || state == "mounted_ro"
 
     fun removable(removable: Boolean, primary: Boolean, emulated: Boolean) =
@@ -56,6 +125,8 @@ internal object LocalStorageVolumePolicy {
 }
 
 internal object LocalStorageVolumes {
+    private val discovery = LocalStorageVolumePolicy.Discovery()
+
     fun roots(context: Context): JSONArray {
         val result = JSONArray()
         val manager = context.getSystemService(StorageManager::class.java) ?: return result
@@ -76,9 +147,7 @@ internal object LocalStorageVolumes {
             val candidates =
                 LocalStorageVolumePolicy.legacyCandidates(
                     volume.uuid,
-                    context.getExternalFilesDirs(null).filterNotNull().take(32).map {
-                        it.absolutePath
-                    },
+                    emptyList(),
                 )
             val selected =
                 LocalStorageVolumePolicy.chooseDirectory(
@@ -92,10 +161,26 @@ internal object LocalStorageVolumes {
                     readable = { File(it).isDirectory && File(it).canRead() },
                 )
             val directory = selected?.let(::File)
-            if (directory == null) continue
+            val removable =
+                LocalStorageVolumePolicy.removable(
+                    volume.isRemovable,
+                    volume.isPrimary,
+                    volume.isEmulated,
+                )
+            val readable =
+                LocalStorageVolumePolicy.probeDirectoryReadability(
+                    selected,
+                    removable,
+                    permission,
+                ) {
+                    directory?.isDirectory == true && directory.canRead()
+                }
+            val access =
+                discovery.select(volume.state, selected, volume.uuid, removable, readable)
+                    ?: continue
             result.put(
                 JSONObject()
-                    .put("id", directory.absolutePath)
+                    .put("id", access.location)
                     .put("title", volume.getDescription(context))
                     .put("container", true)
                     .put("volume", true)
@@ -108,9 +193,16 @@ internal object LocalStorageVolumes {
                             volume.isEmulated,
                         ),
                     )
-                    .put("read_only", volume.state == Environment.MEDIA_MOUNTED_READ_ONLY)
-                    .put("readable", directory.canRead())
-                    .put("permission_needed", !permission && !directory.canRead())
+                    .put(
+                        "read_only",
+                        removable || volume.state == Environment.MEDIA_MOUNTED_READ_ONLY,
+                    )
+                    .put("document_only", access.documentOnly)
+                    .put("readable", !access.documentOnly && directory?.canRead() == true)
+                    .put(
+                        "permission_needed",
+                        access.documentOnly || (!permission && directory?.canRead() != true),
+                    )
             )
         }
         return result

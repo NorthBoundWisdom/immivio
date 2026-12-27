@@ -24,6 +24,13 @@ class SmbPackagingTest {
         val base = BaseContext(PropertyConfiguration(SmbClientPolicy.properties(false)))
         val context = base.withCredentials(NtlmPasswordAuthenticator("", "fixture", "fixture-only"))
         try {
+            val literal = "Film #2?100%2F.mp4"
+            SmbClientPolicy.file("smb://127.0.0.1/fixture/$literal", context).use {
+                assertEquals(literal, it.name)
+                assertEquals("/fixture/$literal", it.url.path)
+                assertNull(it.url.query)
+                assertNull(it.url.ref)
+            }
             SmbFile("smb://127.0.0.1/fixture/sample.mp4", context).use { file ->
                 assertEquals("sample.mp4", file.name)
                 assertEquals("fixture", file.share)
