@@ -2,7 +2,7 @@ extends RefCounted
 ## Focus uses a tiny rectified, current-view stereo sample. Matching runs on a worker.
 const LIMITS := Vector2(0.3, 50.0)
 const SIZE := Vector2i(192, 40)
-const INTERVAL_MS := 500
+const INTERVAL_MS := 200
 const MAX_AGE_MS := 2500
 const CAPTION_FADE_MS := 500
 var distance := 0.0
@@ -200,6 +200,15 @@ static func _match(
 
 class Probe:
 	extends RefCounted
+
+	## Saved vertical alignment is percent per eye. The shader applies half to each
+	## rectified patch in opposite directions, before rotation, swapping and packing.
+	static func probe_parameters(values: Dictionary) -> Dictionary:
+		var params := values.duplicate()
+		var vertical := float(values.get("stereo_vertical", 0))
+		params.stereo_vertical = clampf(vertical, -5, 5) if is_finite(vertical) else 0.0
+		return params
+
 	var viewport: SubViewport
 	var material: ShaderMaterial
 	var token := 0
@@ -233,10 +242,16 @@ class Probe:
 			quad.mesh = QuadMesh.new()
 			quad.mesh.size = Vector2(192.0 / 40, 1.0)
 			material = ShaderMaterial.new()
-			material.shader = preload("res://shaders/stereo_focus_probe.gdshader")
 			quad.material_override = material
 			viewport.add_child(quad)
 			parent.add_child(viewport)
+		# stereo_vertical is the saved percentage, before packing and rotation.
+		values = probe_parameters(values)
+		material.shader = (
+			preload("res://shaders/video_focus_probe.gdshader")
+			if values.stereo_vertical != 0.0
+			else preload("res://shaders/stereo_focus_probe.gdshader")
+		)
 		for key in values:
 			material.set_shader_parameter(key, values[key])
 		RenderingServer.material_set_param(material.get_rid(), "color_texture", color)

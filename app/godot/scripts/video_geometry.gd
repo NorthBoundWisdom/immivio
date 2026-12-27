@@ -66,3 +66,17 @@ static func legacy_compatible(format: Dictionary, stereo: bool, geometry: int) -
 		and int(format.get("unapplied_rotation_degrees", -1)) == 0
 		and is_equal_approx(float(format.get("pixel_aspect", 0.0)), 1.0)
 	)
+
+
+## Only horizontal reflection of an immersive stereo scene reverses disparity.
+static func effective_swap(swap: bool, projection: int, mirror: Vector2i) -> bool:
+	return swap != (projection != Geometry.FLAT and mirror.x != 0)
+
+
+## The shader combines the original eye order with the mirror axes exactly once.
+static func apply_view(
+	material: ShaderMaterial, mirror: Vector2i, trim := Vector4.ZERO, seat := Vector3.ZERO
+) -> void:
+	material.set_shader_parameter("mirror_axes", Vector2(mirror))
+	material.set_shader_parameter("video_trim", trim)
+	material.set_shader_parameter("viewer_seat", seat)

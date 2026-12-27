@@ -2,6 +2,39 @@ extends RefCounted
 ## Pure geometry/eligibility; no frame or decoder ownership lives here.
 const Geometry := preload("res://scripts/video_geometry.gd")
 const STRIDE := 28
+const SOURCE_ALPHA := 1
+const UNPREMULTIPLIED := 2
+const MASK_WRITE := 4
+const MASKED := 8
+const NORMAL_SHARPENING := 4
+const QUALITY_SHARPENING := 8
+
+
+static func options(
+	grade: RefCounted, sharpness: float, sampling: int, capabilities: Dictionary, blend := 0
+) -> Dictionary:
+	var terms := {"scale": Vector3.ONE, "bias": Vector3.ZERO}
+	if grade and grade.preset != "Original":
+		if not capabilities.get("color", false):
+			return {}
+		terms = grade.layer_terms()
+		if terms.is_empty():
+			return {}
+	var filters := 0
+	if capabilities.get("filters", false):
+		filters = clampi(sampling, 0, 2)
+		if sharpness > 0:
+			filters |= QUALITY_SHARPENING if sharpness >= 0.4 else NORMAL_SHARPENING
+	elif sharpness > 0:
+		return {}
+	if (
+		blend
+		not in [0, SOURCE_ALPHA, SOURCE_ALPHA | UNPREMULTIPLIED, SOURCE_ALPHA | MASK_WRITE, MASKED]
+	):
+		return {}
+	if blend != 0 and not capabilities.get("alpha", false):
+		return {}
+	return {"filters": filters, "scale": terms.scale, "bias": terms.bias, "blend": blend}
 
 
 static func surface_flip(runtime: String, pico: bool, system: String = "") -> bool:
@@ -18,7 +51,17 @@ static func surface_flip(runtime: String, pico: bool, system: String = "") -> bo
 	return true
 
 
-static func compatible(video: Object) -> String:
+static func compatible(video: Object, capabilities: Dictionary = {}) -> String:
+	var reason := geometry_reason(video)
+	if (
+		reason.is_empty()
+		and options(video.color_grade, video.sharpness, 0, capabilities).is_empty()
+	):
+		return "picture settings need shader"
+	return reason
+
+
+static func geometry_reason(video: Object) -> String:
 	# Packed alpha can only be sampled in the full-SBS fisheye layout. A force
 	# request can remain pending in VR180 without replacing the decoder Surface.
 	if (
@@ -28,8 +71,17 @@ static func compatible(video: Object) -> String:
 		)
 	):
 		return "packed alpha needs shader"
-	if video.color_grade.preset != "Original" or video.sharpness > 0:
-		return "picture settings need shader"
+	if video.material:
+		var shift: Variant = video.material.get_shader_parameter("stereo_size_offset")
+		if shift is Vector3 and shift != Vector3.ZERO:
+			return "stereo size needs shader"
+		var mirror: Variant = video.material.get_shader_parameter("mirror_axes")
+		var trim: Variant = video.material.get_shader_parameter("video_trim")
+		if (
+			(mirror is Vector2 and mirror != Vector2.ZERO)
+			or (trim is Vector4 and trim != Vector4.ZERO)
+		):
+			return "mirror or trim needs shader"
 	if video.stereo_focus_active() or video.caption_depth_active():
 		return "stereo focus needs shader"
 	if video.stereo_alignment_active():
@@ -81,7 +133,8 @@ static func layers(
 	viewing: int,
 	image: Vector2i,
 	source: int,
-	flip: int
+	flip: int,
+	look: Dictionary = {}
 ) -> PackedFloat32Array:
 	var result := PackedFloat32Array()
 	if image.x <= 0 or image.y <= 0 or not geometry.get("pose") is Transform3D:
@@ -147,8 +200,12 @@ static func layers(
 		values.resize(STRIDE)
 		values[17] = flip
 		values[19] = source
-		values[20] = 1
-		values[21] = 1
-		values[22] = 1
+		values[18] = look.get("filters", 0)
+		var gain: Vector3 = look.get("scale", Vector3.ONE)
+		var bias: Vector3 = look.get("bias", Vector3.ZERO)
+		for channel in 3:
+			values[20 + channel] = gain[channel]
+			values[23 + channel] = bias[channel]
+		values[27] = look.get("blend", 0)
 		result.append_array(values)
 	return result

@@ -60,3 +60,11 @@ static func slider_value(fraction: float, span: Vector3) -> float:
 	return clampf(
 		snappedf(span.x * pow(span.y / span.x, clampf(fraction, 0, 1)), span.z), span.x, span.y
 	)
+
+
+## Flat and curved screens share the same unrolled envelope.
+static func fit(id: String, ratio: float) -> Vector2:
+	if ratio <= 0 or not is_finite(ratio):
+		return Vector2.ZERO
+	var base := Vector2(minf(1.9, ratio), minf(1.9, ratio) / ratio)
+	return base * scale_for(id, base)

@@ -3,6 +3,8 @@ extends RefCounted
 const Platform := preload("res://scripts/platform_methods.gd")
 const Layout := preload("res://scripts/video_layer_layout.gd")
 const Quality := preload("res://scripts/display_quality.gd")
+const Chroma := preload("res://scripts/video_chroma_key.gd")
+const PassthroughWindow := preload("res://scripts/passthrough_window.gd")
 const HOLE := preload("res://shaders/video_layer_hole.gdshader")
 
 
@@ -28,6 +30,11 @@ var display: RefCounted
 var bound := false
 var supersampling := 1
 var filters_supported := false
+var color_scale_bias := false
+var alpha_blend := false
+var chroma: Chroma
+var window: PassthroughWindow
+var _chroma_state := {}
 var surface_supported := false
 var picture_supported := false
 var image_layout := false
@@ -150,11 +157,7 @@ func update_session(value: Object) -> void:
 		types[pair[0]] = pair[1].is_natively_supported()
 		pair[1].free()
 	limit = Vector2i(int(limits[1]), int(limits[2]))
-	# Older layer providers reject any nonzero filter flags.
-	filters_supported = (
-		Platform.supports(platform, "video_layer_filters_supported")
-		and platform.video_layer_filters_supported()
-	)
+	update_capabilities(platform)
 	surface_supported = limits[3] == "1"
 	picture_supported = limits[4] == "1"
 	image_layout = (
@@ -179,6 +182,54 @@ func update_session(value: Object) -> void:
 	previous = PackedFloat32Array()
 
 
+## Re-evaluate after each successful native bind. Missing methods mean the legacy ABI.
+func update_capabilities(bridge: Object) -> void:
+	filters_supported = (
+		Platform.supports(bridge, "video_layer_filters_supported")
+		and bridge.video_layer_filters_supported()
+	)
+	color_scale_bias = (
+		Platform.supports(bridge, "video_layer_color_scale_bias")
+		and bridge.video_layer_color_scale_bias()
+	)
+	alpha_blend = (
+		Platform.supports(bridge, "video_layer_alpha_blend") and bridge.video_layer_alpha_blend()
+	)
+
+
+func capabilities() -> Dictionary:
+	return {"filters": filters_supported, "color": color_scale_bias, "alpha": alpha_blend}
+
+
+func _keying(video: Node3D) -> bool:
+	return (
+		chroma != null
+		and chroma.wanted()
+		and not chroma.packed_alpha
+		and not video.packed_alpha
+		and not video.packed_file
+		and (chroma.bound_session_id == 0 or chroma.bound_session_id == video.media.session_id)
+	)
+
+
+func _sync_chroma(enabled: bool) -> bool:
+	var params := chroma.snapshot() if enabled else {}
+	if params == _chroma_state:
+		return true
+	if not Platform.supports(platform, "set_mpv_chroma_key"):
+		return false
+	if not platform.set_mpv_chroma_key(
+		enabled,
+		chroma.preset_index() if enabled else 0,
+		params.get("similarity", 0.55),
+		params.get("smoothness", 0.1),
+		params.get("despill", 0.55)
+	):
+		return false
+	_chroma_state = params
+	return true
+
+
 func stopping(session_lost: bool = false) -> void:
 	_session_stopped = true
 	_surface_session_lost = _surface_session_lost or session_lost
@@ -187,6 +238,7 @@ func stopping(session_lost: bool = false) -> void:
 	# xrEndSession does not destroy its swapchains. Free the picture allocation, but
 	# keep the decoder's Surface until acknowledged close or actual session loss.
 	if bound:
+		_sync_chroma(false)
 		platform.set_video_layers(0, PackedFloat32Array())
 		if Platform.supports(platform, "destroy_video_image"):
 			platform.destroy_video_image()
@@ -218,7 +270,12 @@ func direct_wanted(video: Node3D, uri: String) -> bool:
 		return false
 	if uri.begins_with("externalvideo://"):
 		return false
-	if video.geometry == 2 or not Layout.compatible(video).is_empty():
+	if (
+		_keying(video)
+		or (window and window.on())
+		or video.geometry == 2
+		or not Layout.compatible(video, capabilities()).is_empty()
+	):
 		return false
 	# Keep image-based stereo analysis available for unmarked content.
 	return (
@@ -254,13 +311,17 @@ func release(video: Node3D) -> void:
 
 
 func hide(video: Node3D) -> void:
+	if bound:
+		_sync_chroma(false)
 	if provider:
 		provider.addresses = PackedInt64Array()
 	if bound and previous.size() > 0:
 		platform.set_video_layers(0, PackedFloat32Array())
 	previous = PackedFloat32Array()
 	if video.panel and video.panel.material_override == hole:
-		video.panel.material_override = video.material
+		video.panel.material_override = (
+			chroma.material if chroma and chroma.is_active() and chroma.material else video.material
+		)
 	video.layer_shown = false
 	_sync_cadence(false)
 	route = "shader"
@@ -292,7 +353,28 @@ func tick(video: Node3D) -> void:
 	if not video.panel.visible or not video.media.accepts(video.media.session_id):
 		hide(video)
 		return
-	reason = Layout.compatible(video)
+	var keying := _keying(video)
+	var caps := capabilities()
+	reason = Layout.geometry_reason(video)
+	if window and window.on():
+		reason = "passthrough window needs eye buffer"
+	if (
+		keying
+		and (video.surface_requested or not Platform.supports(platform, "set_mpv_chroma_key"))
+	):
+		reason = "chroma key needs processed picture"
+	# The native keyer supplies premultiplied source alpha without the optional mask extension.
+	if keying:
+		caps.alpha = true
+	var look := Layout.options(
+		video.color_grade,
+		video.sharpness,
+		supersampling,
+		caps,
+		Layout.SOURCE_ALPHA if keying else 0
+	)
+	if look.is_empty() and reason.is_empty():
+		reason = "picture settings need shader"
 	var kind := (
 		1 if video.geometry == 0 and video.screen_curve > 0 else 0 if video.geometry == 0 else 2
 	)
@@ -314,7 +396,7 @@ func tick(video: Node3D) -> void:
 			return
 		route = "surface"
 	else:
-		if bypass_picture_copy and video.geometry != 2 and not force_picture:
+		if bypass_picture_copy and video.geometry != 2 and not force_picture and not keying:
 			# The same RGBA frame can be sampled by the eye shaders. On this
 			# GPU tier, avoid copying the full image into a second XR layer
 			# while the UI compositor also has work to submit.
@@ -342,6 +424,7 @@ func tick(video: Node3D) -> void:
 			return
 		if (
 			not force_picture
+			and not keying
 			and video.geometry == 0
 			and not video.stereo_sbs
 			and target == size
@@ -350,6 +433,10 @@ func tick(video: Node3D) -> void:
 			# The shader can sample this immutable decoder texture at source size.
 			# An equally sized compositor image would require a second full-frame write.
 			reason = "direct source-size picture"
+			hide(video)
+			return
+		if not _sync_chroma(keying):
+			reason = "chroma key unavailable"
 			hide(video)
 			return
 		var uv: Array = pair.get("color_uv_scale", [1.0, 1.0])
@@ -366,7 +453,8 @@ func tick(video: Node3D) -> void:
 			video.stereo_half,
 			video.stereo_sbs,
 			video.top_bottom,
-			uv
+			uv,
+			_chroma_state
 		]
 		var key := [
 			context,
@@ -435,24 +523,22 @@ func tick(video: Node3D) -> void:
 		video.viewing_eye,
 		Vector2i(4096, 4096) if video.surface_requested else image_size,
 		0 if video.surface_requested else 1,
-		-1 if not image_layout else (1 if not video.surface_requested or surface_flip else 0)
+		-1 if not image_layout else (1 if not video.surface_requested or surface_flip else 0),
+		look
 	)
-	if values.is_empty() or values.size() / 28 > capacity:
+	if values.is_empty() or values.size() / Layout.STRIDE > capacity:
 		hide(video)
 		if video.surface_requested:
 			video.request_shader_fallback()
 		return
-	if filters_supported:
-		for offset in range(18, values.size(), Layout.STRIDE):
-			values[offset] = supersampling
 	if previous != values:
-		if not platform.set_video_layers(values.size() / 28, values):
+		if not platform.set_video_layers(values.size() / Layout.STRIDE, values):
 			hide(video)
 			if video.surface_requested:
 				video.request_shader_fallback()
 			return
 		var pointers := PackedInt64Array()
-		for i in values.size() / 28:
+		for i in values.size() / Layout.STRIDE:
 			var address: int = platform.video_layer_address(i)
 			if address <= 0:
 				hide(video)
@@ -479,6 +565,7 @@ func snapshot() -> Dictionary:
 		"copies": copied_frames,
 		"image_size": image_size,
 		"surface_supported": surface_supported,
+		"capabilities": capabilities(),
 		"capacity": capacity,
 		"generation": generation
 	}

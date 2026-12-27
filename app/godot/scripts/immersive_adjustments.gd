@@ -1,8 +1,10 @@
 extends RefCounted
-## Fixed grip-stick controls. Values are fractions of the projection sphere radius.
+## Grip-stick controls. The three positioning values are fractions of the projection sphere radius.
+const StereoView := preload("res://scripts/stereo_view.gd")
+const SIZE_SPEED := 10.0  # signed scale steps per second at full deflection
 const KEYS := ["view_horizontal", "view_vertical", "view_zoom"]
 const OFFSET_LIMIT := 0.5
-const ZOOM_LIMITS := Vector2(-0.5, 0.6)
+const ZOOM_LIMITS := Vector2(-0.5, 3.0)
 const MOVE_SPEED := 0.25
 const ALIGNMENT_SPEED := 2.0  # percent of one eye per second
 const FEEDBACK_HOLD_MS := 850
@@ -11,18 +13,32 @@ const TITLES := {
 	"view_horizontal": "Horizontal position",
 	"view_vertical": "Vertical position",
 	"view_zoom": "Depth / zoom",
-	"stereo_horizontal": "Stereo horizontal alignment"
+	"stereo_horizontal": "Stereo horizontal alignment",
+	"stereo_size": "Stereo size"
 }
 var ready := {}
 var axes := {}
+var stereo_axis := "stereo_horizontal":
+	set(value):
+		if value in ["stereo_horizontal", "stereo_size"] and value != stereo_axis:
+			suspend()
+			stereo_axis = value
 var alignment_value := NAN
+## The hand whose grip + stick adjusts size or alignment (x) and zooms (y).
+var alignment_hand := "right_hand":
+	set(value):
+		if value in ["left_hand", "right_hand"] and value != alignment_hand:
+			suspend()
+			alignment_hand = value
 var feedback := {}
 var feedback_source := ""
 
 
 ## Keep one changing axis per hand visible; simultaneous hands get separate gauges.
+## [locked]: space lock suspends this axis; the gauge says so instead of showing a value that
+## does not move.
 func show_feedback(
-	key: String, value: float, identity: String, now: int = Time.get_ticks_msec()
+	key: String, value: float, identity: String, now: int = Time.get_ticks_msec(), locked := false
 ) -> void:
 	if not TITLES.has(key) or not is_finite(value):
 		return
@@ -32,17 +48,28 @@ func show_feedback(
 	var group := (
 		["view_horizontal", "view_vertical"]
 		if key in ["view_horizontal", "view_vertical"]
-		else ["view_zoom", "stereo_horizontal"]
+		else ["view_zoom", "stereo_horizontal", "stereo_size"]
 	)
 	for other in group:
 		feedback.erase(other)
 	var span := limits(key) * 100.0
-	if key == "stereo_horizontal":
-		var alignment := preload("res://scripts/stereo_view.gd").HORIZONTAL
-		span = Vector2(alignment.x, alignment.y)
+	if key in ["stereo_horizontal", "stereo_size"]:
+		var bounds := (
+			Vector2(StereoView.SIZE.x, StereoView.SIZE.y)
+			if key == "stereo_size"
+			else StereoView.HORIZONTAL
+		)
+		span = Vector2(bounds.x, bounds.y)
 	else:
 		value *= 100.0
-	feedback[key] = {"key": key, "title": TITLES[key], "value": value, "span": span, "time": now}
+	feedback[key] = {
+		"key": key,
+		"title": TITLES[key],
+		"value": value,
+		"span": span,
+		"time": now,
+		"locked": locked
+	}
 
 
 func clear_feedback() -> void:
@@ -70,6 +97,8 @@ func feedback_snapshot(identity: String, now: int = Time.get_ticks_msec()) -> Ar
 
 
 static func value_text(key: String, value: float) -> String:
+	if key == "stereo_size":
+		return "%+.0f" % value if value != 0 else "0"
 	var precision := 0.01 if key == "stereo_horizontal" else 0.1
 	if absf(value) < precision * 0.5:
 		value = 0.0
@@ -78,6 +107,12 @@ static func value_text(key: String, value: float) -> String:
 
 static func limits(key: String) -> Vector2:
 	return ZOOM_LIMITS if key == "view_zoom" else Vector2(-OFFSET_LIMIT, OFFSET_LIMIT)
+
+
+## Zooming out speeds up with distance, so the stick reaches the far end in about two seconds
+## while the familiar range near 0 keeps its old pace.
+static func zoom_rate(zoom: float) -> float:
+	return 1.0 + maxf(zoom, 0.0)
 
 
 static func valid(value: Dictionary) -> bool:
@@ -108,13 +143,13 @@ func poll(hand: String, stick: Vector2, held: bool) -> Dictionary:
 	if not held or not stick.is_finite():
 		ready.erase(hand)
 		axes.erase(hand)
-		if hand == "right_hand":
+		if hand == alignment_hand:
 			alignment_value = NAN
 		return {}
 	if stick.length() < 0.3:
 		ready[hand] = true
 		axes.erase(hand)
-		if hand == "right_hand":
+		if hand == alignment_hand:
 			alignment_value = NAN
 		return {}
 	if not ready.get(hand, false):
@@ -126,8 +161,20 @@ func poll(hand: String, stick: Vector2, held: bool) -> Dictionary:
 	if absf(value) <= 0.2:
 		return {}
 	var key := (
-		("view_horizontal" if axis == "x" else "view_vertical")
-		if hand == "left_hand"
-		else ("stereo_horizontal" if axis == "x" else "view_zoom")
+		(stereo_axis if axis == "x" else "view_zoom")
+		if hand == alignment_hand
+		else ("view_horizontal" if axis == "x" else "view_vertical")
 	)
 	return {"key": key, "amount": signf(value) * (absf(value) - 0.2) / 0.8}
+
+
+## Local viewer position for near-side clipping when zooming beyond the sphere.
+static func viewer_seat(mode: Dictionary, radius: float) -> Vector3:
+	return (
+		Vector3(
+			-float(mode.get("view_horizontal", 0)),
+			-float(mode.get("view_vertical", 0)),
+			float(mode.get("view_zoom", 0))
+		)
+		* radius
+	)

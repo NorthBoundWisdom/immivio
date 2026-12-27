@@ -26,7 +26,7 @@ vec2 raw_eye_uv(vec2 p) {
 void vertex() {
   eye_index = int(VIEW_INDEX);
   media_direction = VERTEX;
-  VERTEX = VERTEX * focus_scale + focus_centre + (eye_index == 0 ? -focus_offset : focus_offset);
+  VERTEX = focused_vertex(VERTEX);
   subtitle_patch_position = vec3(0.0);
   subtitle_patch_eye = vec3(0.0);
   if (subtitle_enabled && !separate_subtitles) {
@@ -36,6 +36,7 @@ void vertex() {
 }
 
 void fragment() {
+  if (near_side(media_direction)) { discard; }
   vec2 shown_uv = aligned_eye_uv(eye_uv(UV, media_direction));
   vec2 local_uv = raw_eye_uv(shown_uv);
   int eye = source_eye();

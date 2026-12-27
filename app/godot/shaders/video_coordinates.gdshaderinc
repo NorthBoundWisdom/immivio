@@ -1,5 +1,6 @@
 uniform float focus_scale = 1.0;
 uniform vec3 focus_offset = vec3(0.0);
+uniform vec3 stereo_size_offset = vec3(0.0);
 uniform vec3 focus_centre = vec3(0.0);
 uniform mat4 surface_transform = mat4(1.0);
 uniform bool stereo_sbs = false; // two views: side by side, or above each other with top_bottom
@@ -19,19 +20,41 @@ uniform bool packed_color = false;
 varying flat int eye_index;
 varying vec3 media_direction;
 
+uniform vec2 mirror_axes = vec2(0.0);
+uniform vec4 video_trim = vec4(0.0);
+// Camera position relative to sphere centre, in mesh-local units.
+uniform vec3 viewer_seat = vec3(0.0);
+
+// Stereo size is relative to the current focus radius. Keep the physical
+// focus offset independent of scale and of logical eye order.
+vec3 focused_vertex(vec3 point) {
+  vec3 shift = focus_offset + stereo_size_offset * focus_scale;
+  return point * focus_scale + focus_centre + (eye_index == 0 ? -shift : shift);
+}
+
+bool near_side(vec3 p) {
+  return video_geometry != 0 && dot(p, viewer_seat) > dot(p, p);
+}
+
+int mirror_view() {
+  return video_geometry != 0 && mirror_axes.x > 0.5 ? 1 - eye_index : eye_index;
+}
+
 int source_eye() {
   if (!stereo_sbs) {
     return 0;
   }
-  int view = viewing_eye == 0 ? eye_index : viewing_eye - 1;
+  int view = viewing_eye == 0 ? mirror_view() : viewing_eye - 1;
   return swap_eyes ? 1 - view : view;
 }
 
 vec2 aligned_eye_uv(vec2 uv) {
+  uv = video_trim.xy + uv * (vec2(1.0) - video_trim.xy - video_trim.zw);
+  uv = mix(uv, vec2(1.0) - uv, mirror_axes);
   if (!stereo_sbs || viewing_eye != 0) {
     return uv;
   }
-  vec2 p = uv + (eye_index == 0 ? -0.5 : 0.5) * stereo_offset;
+  vec2 p = uv + (mirror_view() == 0 ? -0.5 : 0.5) * stereo_offset;
   // Longitude wraps within this eye, never into the other half of a packed
   // frame.
   if (video_geometry == 3 && stereo_offset.x != 0.0) {
@@ -41,8 +64,10 @@ vec2 aligned_eye_uv(vec2 uv) {
 }
 
 bool outside_alignment(vec2 p) {
+  vec2 lo = mix(video_trim.xy, video_trim.zw, mirror_axes);
+  vec2 hi = vec2(1.0) - mix(video_trim.zw, video_trim.xy, mirror_axes);
   return stereo_sbs && viewing_eye == 0 && any(notEqual(stereo_offset, vec2(0.0))) &&
-         (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, vec2(1.0))));
+         (any(lessThan(p, lo)) || any(greaterThan(p, hi)));
 }
 
 // One view's size in source pixels.
@@ -85,20 +110,20 @@ vec2 eye_uv(vec2 planar_uv, vec3 direction) {
 vec2 color_uv(vec2 per_eye_uv) {
   vec2 eye_size = view_size();
   vec2 uv = clamp(per_eye_uv, vec2(0.5) / eye_size, vec2(1.0) - vec2(0.5) / eye_size);
-  if (stereo_sbs) {
-    int eye = swap_eyes ? 1 - eye_index : eye_index;
-    if (top_bottom) {
-      uv.y = uv.y * 0.5 + float(eye) * 0.5;
-    } else {
-      uv.x = uv.x * 0.5 + float(eye) * 0.5;
-    }
-  }
   if (rotation_degrees == 90) {
     uv = vec2(uv.y, 1.0 - uv.x);
   } else if (rotation_degrees == 180) {
     uv = vec2(1.0) - uv;
   } else if (rotation_degrees == 270) {
     uv = vec2(1.0 - uv.y, uv.x);
+  }
+  if (stereo_sbs) {
+    int eye = source_eye();
+    if (top_bottom) {
+      uv.y = uv.y * 0.5 + float(eye) * 0.5;
+    } else {
+      uv.x = uv.x * 0.5 + float(eye) * 0.5;
+    }
   }
   return uv;
 }
