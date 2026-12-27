@@ -26,7 +26,92 @@ func _init(owner: Node3D) -> void:
 	menu = owner
 
 
-func _panel(title: String, height: float) -> float:
+const HUBS := [
+	["speed", "playback", "audio", "sync"],
+	["mode", "screen", "picture", "ipd"],
+	["color", "passthrough"],
+	["subtitles", "appearance", "caption_depth"],
+	["info", "chapters", "repeat", "toolbar"]
+]
+const TAB_LABELS := {
+	"speed": "Playback speed",
+	"playback": "Skip / Frame",
+	"audio": "Audio",
+	"sync": "Synchronization",
+	"mode": "Video mode",
+	"screen": "Screen layout",
+	"picture": "Picture",
+	"ipd": "IPD",
+	"color": "Color grading",
+	"passthrough": "Passthrough",
+	"subtitles": "Subtitles",
+	"appearance": "Subtitle style",
+	"caption_depth": "3D / PGS",
+	"info": "Info",
+	"chapters": "Chapters",
+	"repeat": "Repeat",
+	"toolbar": "Playback bar"
+}
+const TAB_BASE := 860
+
+
+static func tab_target(key: String) -> int:
+	return TAB_BASE + TAB_LABELS.keys().find(key)
+
+
+func hub(key: String) -> Array:
+	if key == "tools":
+		key = "info"
+	for group in HUBS:
+		if key in group:
+			return group
+	return []
+
+
+func activate_tab(target: int) -> bool:
+	var index := target - TAB_BASE
+	if index < 0 or index >= TAB_LABELS.size():
+		return false
+	var key: String = TAB_LABELS.keys()[index]
+	if not menu._popup_is_open(key):
+		page = 0
+		start_id = ""
+		menu._toggle_popup(key)
+	return true
+
+
+func _tabs(key: String, top: float) -> void:
+	var tabs := hub(key).duplicate()
+	if not menu._state.get("has_video", false):
+		tabs = ["info"]
+	if not menu._enabled("screen_curve"):
+		tabs.erase("screen")
+	if not menu._enabled("stereo_view"):
+		tabs.erase("ipd")
+	if tabs.is_empty():
+		return
+	var width := .92 / tabs.size()
+	var y := top - .046
+	var strip: MeshInstance3D = menu._quad(
+		Vector2(.93, .073), Vector3(-.045, y, .0015), Color(menu.TILE, .65), 10
+	)
+	strip.material_override.set_shader_parameter("corner_radius", .032)
+	menu.add_child(strip)
+	menu._decorations.append(strip)
+	for i in tabs.size():
+		var tab: String = tabs[i]
+		var target := tab_target(tab)
+		menu._control_button(
+			target, I18n.t(TAB_LABELS[tab]), Vector2(-.505 + (i + .5) * width, y), width - .006
+		)
+		var button: Dictionary = menu._buttons.back()
+		button.base_color = menu.SELECTED if tab == key else Color(menu.TILE, 0)
+		button.fixed_current = tab == key
+		button.node.material_override.set_shader_parameter("corner_radius", .025)
+	menu._glyph(menu.QUICK_CLOSE, "close", Vector2(.47, y), .06, true, I18n.t("Close"))
+
+
+func _panel(height: float) -> float:
 	var top := 0.285 + height
 	var panel: MeshInstance3D = menu._quad(
 		Vector2(1.12, height), Vector3(0, 0.285 + height / 2, 0.001), Color(menu.PANEL, 0.96), 10
@@ -34,14 +119,7 @@ func _panel(title: String, height: float) -> float:
 	panel.material_override.set_shader_parameter("corner_radius", 0.036)
 	menu.add_child(panel)
 	menu._decorations.append(panel)
-	var heading: Label3D = menu._label(menu.I18n.t(title), Vector3(-0.49, top - 0.045, 0.004), 20)
-	heading.font = menu.ui_font_bold()
-	heading.modulate = menu.TEXT
-	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	menu._glyph(
-		menu.QUICK_CLOSE, "close", Vector2(0.49, top - 0.045), 0.06, true, menu.I18n.t("Close")
-	)
-	menu._decoration(Vector2(0.98, 0.0018), Vector2(0, top - 0.084), menu.DIVIDER)
+	_tabs(menu._quick_open, top)
 	menu.choices.bounds = Vector2(0.30, top - 0.09)
 	return top - 0.13
 
@@ -89,9 +167,6 @@ func _button(
 const Style := preload("res://scripts/subtitle_style.gd")
 const Aspect := preload("res://scripts/video_aspect.gd")
 const Tools := ["playback", "picture", "passthrough", "appearance", "chapters", "repeat", "toolbar"]
-const Titles := [
-	"Playback", "Video mode", "Passthrough", "Subtitles", "Chapters", "Repeat", "Playback bar"
-]
 const TOOL_BASE := 810
 const ITEM := 830
 var page := 0
@@ -120,22 +195,27 @@ func _switch(title: String, key: String, y: float) -> void:
 
 func _draw_tools(key: String) -> void:
 	var state: Dictionary = menu._state
-	var y := _panel(Titles[Tools.find(key)] if key in Tools else "Playback", 0.91)
-	if key != "tools":
-		_button(809, "Back", Vector2(-0.43, 0.35), 0.17)
+	var y := _panel(
+		(
+			{
+				"audio": .36,
+				"playback": .57,
+				"appearance": .39,
+				"caption_depth": .39,
+				"passthrough": .79
+			}
+			. get(key, .91)
+		)
+	)
 	match key:
-		"tools":
-			for i in Tools.size():
-				_button(TOOL_BASE + i, Titles[i], Vector2(0, y - i * 0.082), 0.84)
-			if state.get("sound_warning", false):
-				_button(819, "Continue without sound", Vector2(0, y - 0.59), 0.84)
-		"playback":
+		"audio":
 			_choice("Audio", "audio_track", state.get("audio_options", []), y, -1)
 			_slider("Video volume", "gain_step", Vector3(-100, 100, 1), 0, "", y - 0.08, 0, true)
 			_switch("Boost quiet sounds", "quiet_boost", y - 0.16)
-			_switch(state.get("skip_label", "Skip in this video"), "skip_range", y - 0.24)
+		"playback":
+			_switch(state.get("skip_label", "Skip in this video"), "skip_range", y)
 			for i in 2:
-				var line := y - 0.32 - i * 0.14
+				var line := y - 0.08 - i * 0.14
 				_slider(
 					"Skip intro" if i == 0 else "Skip outro",
 					"skip_intro" if i == 0 else "skip_outro",
@@ -155,12 +235,12 @@ func _draw_tools(key: String) -> void:
 			_button(
 				822,
 				"Previous frame",
-				Vector2(-0.25, y - 0.62),
+				Vector2(-0.25, y - 0.38),
 				0.45,
 				not state.get("playing", true)
 			)
 			_button(
-				823, "Next frame", Vector2(0.25, y - 0.62), 0.45, not state.get("playing", true)
+				823, "Next frame", Vector2(0.25, y - 0.38), 0.45, not state.get("playing", true)
 			)
 		"picture":
 			_switch("Flip horizontally", "mirror_h", y)
@@ -246,17 +326,18 @@ func _draw_tools(key: String) -> void:
 			_choice("Subtitle style", "subtitle_style", presets, y, Style.DEFAULT)
 			_switch("Text subtitle backdrop", "subtitle_backdrop", y - 0.09)
 			_choice("Bilingual lines", "subtitle_line", Style.LINE_CHOICES, y - 0.18, 0)
-			_row("Subtitle eye", SubtitleDepth.eye_row(state.get("subtitle_eye", 0)), y - 0.27)
+		"caption_depth":
+			_row("Subtitle eye", SubtitleDepth.eye_row(state.get("subtitle_eye", 0)), y)
 			_slider(
 				"Subtitle pop-out",
 				"subtitle_pop_out",
 				SubtitleDepth.POP_OUT_SPAN,
 				0,
 				"%",
-				y - 0.36,
+				y - 0.09,
 				0
 			)
-			_choice("PGS tint", "subtitle_tint", Style.PGS_PRESETS, y - 0.45, "original")
+			_choice("PGS tint", "subtitle_tint", Style.PGS_PRESETS, y - 0.18, "original")
 		"chapters", "repeat", "toolbar":
 			if loop_scope != str(state.get("bookmark_scope", "")):
 				loop_scope = str(state.get("bookmark_scope", ""))
@@ -312,7 +393,7 @@ func _tool_action(target: int, key: String) -> bool:
 	if target == 809 or (target >= TOOL_BASE and target < TOOL_BASE + Tools.size()):
 		page = 0
 		start_id = ""
-		menu._toggle_popup("tools" if target == 809 else Tools[target - TOOL_BASE])
+		menu._toggle_popup("info" if target == 809 else Tools[target - TOOL_BASE])
 	elif target >= 819 and target <= 827:
 		menu.action_requested.emit(
 			[
@@ -355,13 +436,13 @@ func _tool_action(target: int, key: String) -> bool:
 
 
 func draw(key: String) -> void:
-	if key == "tools" or key in Tools:
+	if key in ["audio", "caption_depth"] or key in Tools:
 		_draw_tools(key)
 		menu.choices.finish()
 		return
 	match key:
 		"screen":
-			var y := _panel("Screen layout", 1.0)
+			var y := _panel(1.0)
 			var presets: Array = []
 			for item in preload("res://scripts/screen_presets.gd").ITEMS:
 				presets.append({"value": item.id, "label": item.title, "hint": item.detail})
@@ -409,7 +490,7 @@ func draw(key: String) -> void:
 			_button(SCREEN_GRID, "Positioning grid", Vector2(0.26, tools_y), 0.48)
 			_switch("Lock screen edits", "edit_locked", y - 0.77)
 		"speed":
-			var y := _panel("Playback speed", 0.33)
+			var y := _panel(0.33)
 			_slider("Playback speed", "playback_speed", Vector3(0.25, 3, 0.05), 1, "×", y, 2)
 			menu.choices.field(
 				null,
@@ -436,7 +517,7 @@ func draw(key: String) -> void:
 				not is_equal_approx(float(menu._state.get("playback_speed", 1)), 1)
 			)
 		"sync":
-			var y := _panel("Synchronization", 0.50)
+			var y := _panel(0.50)
 			_slider(
 				"Subtitle delay",
 				"subtitle_delay_ms",
@@ -495,7 +576,7 @@ func draw(key: String) -> void:
 				and int(menu._state.get("geometry", 0)) != 0
 				and int(menu._state.get("viewing_eye", 0)) == 0
 			)
-			var y := _panel("IPD", 0.89 if focus else (0.49 if stereo else 0.23))
+			var y := _panel(0.89 if focus else (0.49 if stereo else 0.23))
 			if stereo:
 				var modes: Array = []
 				for i in menu.StereoView.MODES.size():
@@ -600,7 +681,7 @@ func draw(key: String) -> void:
 					menu.MUTED
 				)
 		"color":
-			var y := _panel("Color grading", 0.75)
+			var y := _panel(0.75)
 			_row(
 				"HDR to SDR",
 				{
@@ -672,13 +753,16 @@ func draw(key: String) -> void:
 				menu._state.get("has_file_color_grade", false)
 			)
 		"info":
-			var y := _panel("Info", 0.60)
+			var y := _panel(0.60)
 			menu._info = menu._label(info_text(), Vector3(-0.49, y + 0.025, 0.004), 16)
 			menu._info.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 			menu._info.vertical_alignment = VERTICAL_ALIGNMENT_TOP
 			menu._info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			menu._info.width = 800
-			_button(menu.BROWSE, "Library", Vector2(0, 0.40), 0.5)
+			if menu._state.get("sound_warning", false):
+				_button(819, "Continue without sound", Vector2(0, .405), .84)
+			else:
+				_button(menu.BROWSE, "Library", Vector2(0, 0.405), 0.5)
 			_button(
 				menu.INFO_REFRESH,
 				"Refresh device info",
@@ -1013,11 +1097,7 @@ func draw_subtitles() -> void:
 	panel.material_override.set_shader_parameter("corner_radius", 0.036)
 	menu.add_child(panel)
 	menu._decorations.append(panel)
-	var heading: Label3D = menu._label(I18n.t("Subtitles"), Vector3(-0.48, top - 0.045, 0.004), 20)
-	heading.font = menu.ui_font_bold()
-	heading.modulate = menu.TEXT
-	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	menu._decoration(Vector2(0.96, 0.0018), Vector2(0, top - 0.082), menu.DIVIDER)
+	_tabs("subtitles", top)
 	var y := top - 0.125
 	menu.choices.field(
 		null,
@@ -1173,11 +1253,12 @@ func draw_modes() -> void:
 		centre_y += .05
 		top += .1
 	var panel: MeshInstance3D = menu._quad(
-		Vector2(1.06, height), Vector3(0, centre_y, 0.001), Color(menu.PANEL, 0.96), 10
+		Vector2(1.12, height + .1), Vector3(0, centre_y + .05, 0.001), Color(menu.PANEL, 0.96), 10
 	)
 	panel.material_override.set_shader_parameter("corner_radius", 0.036)
 	menu.add_child(panel)
 	menu._decorations.append(panel)
+	_tabs("mode", centre_y + height * .5 + .1)
 	var projection := int(menu._state.get("geometry", 0))
 	var names := ["Flat", "180°", "Fisheye", "360°"]
 	var icons := ["screen", "dome", "fisheye", "panorama"]

@@ -181,10 +181,24 @@ func _run() -> void:
 			host.menu_compositor.active_menu == menu,
 			"Compact browser retains playback capture anchor"
 		)
+		var entry: int = (
+			{
+				Menu.QUICK_SCREEN: Menu.MODE,
+				Menu.IPD_SETTINGS: Menu.MODE,
+				Menu.SYNC_SETTINGS: Menu.QUICK_SPEED,
+				12: 808
+			}
+			. get(target, target)
+		)
 		check(
-			tap(host, target),
+			tap(host, entry),
 			"Toolbar page remains ray-selectable beside the compact browser: %d" % target
 		)
+		if entry != target:
+			check(
+				tap(host, Menu.PlaybackPopups.tab_target(Menu.POPUP_TARGETS[target])),
+				"Curved tab receives ray %d" % target
+			)
 		check(
 			menu._popup_is_open(Menu.POPUP_TARGETS[target]) and not host.library_menu.visible,
 			"Browser and playback page are mutually exclusive: %d" % target

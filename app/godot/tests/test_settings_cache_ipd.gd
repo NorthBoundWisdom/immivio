@@ -47,14 +47,20 @@ func _run() -> void:
 			"Popup switches preserve the toolbar plane"
 		)
 		check(
-			menu._adjustment.is_empty() and not menu.popup_snapshot().quick_open.is_empty(),
+			(
+				menu._adjustment.is_empty()
+				and menu.popup_snapshot().quick_open == Menu.POPUP_TARGETS[target]
+			),
 			"One popup replaces the standalone settings page"
 		)
 	menu.test_activate(Menu.QUICK_CLOSE)
 	state.stereo = false
 	menu.refresh()
+	menu.test_activate(Menu.MODE)
 	check(
-		not menu.controls_snapshot().any(func(button): return button.target == Menu.IPD_SETTINGS),
+		not menu.controls_snapshot().any(
+			func(button): return button.target == Menu.PlaybackPopups.tab_target("ipd")
+		),
 		"Unavailable mono IPD button is omitted"
 	)
 	menu.free()

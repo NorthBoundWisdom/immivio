@@ -46,12 +46,12 @@ const LENS_FOVS := [180, 190, 200, 220]
 ## Timeline and inline volume layout on the bottom transport row.
 const BAR_SEEK := 0.56
 const BAR_SEEK_X := -0.14
-const BAR_SEEK_Y := -0.08
+const BAR_SEEK_Y := -0.075
 const BAR_VOLUME_X := 0.408
 const BAR_VOLUME_WIDTH := 0.136
 const HEADER_Y := 0.13
 const BAR_WIDTH := 1.16  # transport backdrop; the playback library aligns with it
-const HEADER_CLOSE_SIZE := 0.072
+const HEADER_CLOSE_SIZE := DeviceStatus.HEIGHT
 const HEADER_GAP := 0.018
 const PANEL_SCALE := Vector3(0.75, 2.0 / 3.0, 1.0)
 const DISTANCE_SCALE := 0.8
@@ -84,7 +84,7 @@ const ALIGNMENT_HORIZONTAL := 485
 const ALIGNMENT_VERTICAL := 486
 const IPD_SETTINGS := 498
 const POPUP_TARGETS := {
-	808: "tools",
+	808: "info",
 	QUICK_SCREEN: "screen",
 	QUICK_SPEED: "speed",
 	QUICK_COLOR: "color",
@@ -682,6 +682,82 @@ func _draw_uncached() -> void:
 
 ## One compact row of available playback actions above the timeline and inline volume.
 ## Settings open separate popups; software volume and mute live on the progress row.
+const SHORTCUT_PAGE := 920
+const SHORTCUT_PAGE_SIZE := 5
+var shortcut_page := 0
+
+
+func _action_icon(target: int, icon: String, x: float, tip: String, enabled := true) -> void:
+	_round(target, icon, Vector2(x, 0.025), 0.056, enabled, false, tip)
+	_buttons.back().base_color = Color(TILE, .74)
+	_buttons.back()["tip_below"] = true
+
+
+func _draw_transport() -> void:
+	var left := [
+		[BROWSE, "folder", "Library"],
+		[QUEUE_SETTINGS, "list", "Queue"],
+		[QUICK_SPEED, "time", "Playback & timing"]
+	]
+	if not _state.get("bookmarks", []).is_empty():
+		left.append([BookmarkMenu.LIST, "bookmark", "Bookmarks"])
+	if _state.get("bookmark_undo", false):
+		left.append([BookmarkMenu.UNDO, "undo", "Undo delete"])
+	var right := [
+		[110, "subtitle", "Subtitles"],
+		[MODE, "view_mode", "Video mode"],
+		[QUICK_COLOR, "adjust", "Color grading"],
+		[808, "more", "More"]
+	]
+	var custom: bool = toolbar.buttons != toolbar.DEFAULT
+	var wide: bool = custom and toolbar.buttons.size() > 4
+	for side in [-1, 1]:
+		var group: Array = left if side < 0 else right
+		_decoration(Vector2(.002, .05), Vector2(side * (.253 if wide else .207), .025), DIVIDER)
+		var pitch := .063 if wide else .071
+		var x: float = side * (.42 if wide else .395) - (group.size() - 1) * pitch * .5
+		for item in group:
+			var enabled: bool = item[0] != 110 or _enabled("subtitles")
+			_action_icon(item[0], item[1], x, I18n.t(item[2]), enabled)
+			x += pitch
+	_round(
+		102,
+		"pause" if _pausable() else "play",
+		Vector2(0, .025),
+		.076,
+		true,
+		true,
+		I18n.t("Pause" if _pausable() else "Play")
+	)
+	_buttons.back()["tip_below"] = true
+	if custom:
+		_draw_shortcuts()
+		return
+	var step := int(_state.get("seek_step", 10))
+	_action_icon(STEP_BACK, "back", -.08, "−%d s" % step, _can_seek())
+	_action_icon(STEP_FORWARD, "forward", .08, "+%d s" % step, _can_seek())
+	if _enabled("previous_video"):
+		_action_icon(101, "previous_video", -.15, I18n.t("Previous video"))
+	if _enabled("next_video"):
+		_action_icon(103, "next_video", .15, I18n.t("Next video"))
+
+
+func _draw_shortcuts() -> void:
+	var count: int = toolbar.buttons.size()
+	var paged := count > 6
+	var pages := ceili(count / float(SHORTCUT_PAGE_SIZE)) if paged else 1
+	shortcut_page = clampi(shortcut_page, 0, pages - 1)
+	var start := shortcut_page * SHORTCUT_PAGE_SIZE
+	var shown := mini(SHORTCUT_PAGE_SIZE, count - start) if paged else count
+	var split := ceili(shown * .5)
+	for i in shown:
+		var id: String = toolbar.buttons[start + i]
+		var x := -.078 - (split - i - 1) * .066 if i < split else .078 + (i - split) * .066
+		_action_icon(SHORTCUT + start + i, toolbar.icon(id), x, I18n.t(toolbar.BUTTONS[id]))
+	if paged:
+		_action_icon(SHORTCUT_PAGE, "next", .21, "%d / %d" % [shortcut_page + 1, pages])
+
+
 func _draw_bar() -> void:
 	_set_backdrop(Vector2(BAR_WIDTH, 0.20), Vector2(0, -0.02))
 	_backdrop.material_override.set_shader_parameter(
@@ -701,76 +777,10 @@ func _draw_bar() -> void:
 	_title.font = ui_font_bold()
 	_title.modulate = TEXT
 	var has_video: bool = _state.get("has_video", false)
-	# Queue, library and playback timing on the left; picture and captions on the right.
-	var playback := [
-		{"target": 12, "icon": "info", "tip": "Info", "enabled": true},
-		{
-			"target": BookmarkMenu.UNDO,
-			"icon": "undo",
-			"tip": "Undo delete",
-			"enabled": _state.get("bookmark_undo", false)
-		},
-		{
-			"target": BookmarkMenu.LIST,
-			"icon": "bookmark",
-			"tip": "Bookmarks",
-			"enabled": has_video and not _state.get("bookmarks", []).is_empty()
-		},
-		{
-			"target": SYNC_SETTINGS,
-			"icon": "refresh",
-			"tip": "Synchronization",
-			"enabled": has_video
-		},
-		{"target": QUEUE_SETTINGS, "icon": "list", "tip": "Queue", "enabled": has_video},
-		{"target": BROWSE, "icon": "folder", "tip": "Library", "enabled": has_video},
-		{"target": QUICK_SPEED, "icon": "time", "tip": "Playback speed", "enabled": has_video},
-	]
-	var picture := [
-		{"target": 110, "icon": "subtitle", "tip": "Subtitles", "enabled": _enabled("subtitles")},
-		{"target": MODE, "icon": "view_mode", "tip": "Video mode", "enabled": has_video},
-		{
-			"target": QUICK_SCREEN,
-			"icon": "screen",
-			"tip": "Screen layout",
-			"enabled": has_video and int(_state.get("geometry", 0)) == 0
-		},
-		{"target": QUICK_COLOR, "icon": "adjust", "tip": "Color grading", "enabled": has_video},
-		{"target": IPD_SETTINGS, "icon": "eyes", "tip": "IPD", "enabled": _enabled("stereo_view")},
-	]
 	if has_video:
-		picture.append({"target": 808, "icon": "settings", "tip": "Playback", "enabled": true})
-	for side in [-1, 1]:
-		var group: Array = (playback if side < 0 else picture).filter(
-			func(item): return item.enabled
-		)
-		if group.is_empty():
-			continue
-		var width := minf(0.058, 0.408 / group.size())
-		var gap := minf(0.02, (0.408 - group.size() * width) / maxi(1, group.size() - 1))
-		var span := group.size() * width + (group.size() - 1) * gap
-		var x := -0.132 - span + width / 2 if side < 0 else 0.132 + width / 2
-		for item in group:
-			_glyph(item.target, item.icon, Vector2(x, 0.025), width, item.enabled, I18n.t(item.tip))
-			_buttons.back()["tip_below"] = true
-			x += width + gap
-	if has_video:
-		_round(
-			102,
-			"pause" if _pausable() else "play",
-			Vector2(0, 0.025),
-			0.078,
-			true,
-			true,
-			I18n.t("Pause" if _pausable() else "Play")
-		)
-		_buttons.back()["tip_below"] = true
-	if _enabled("previous_video"):
-		_glyph(101, "previous_video", Vector2(-0.083, 0.025), 0.058, true, I18n.t("Previous video"))
-		_buttons.back()["tip_below"] = true
-	if _enabled("next_video"):
-		_glyph(103, "next_video", Vector2(0.083, 0.025), 0.058, true, I18n.t("Next video"))
-		_buttons.back()["tip_below"] = true
+		_draw_transport()
+	else:
+		_action_icon(808, "more", 0, I18n.t("More"))
 	_round(
 		107 if has_video else 100,
 		"close" if has_video else "folder",
@@ -785,60 +795,6 @@ func _draw_bar() -> void:
 	_status = _label("", Vector3(0, -0.155, 0.005), 15)
 	_refresh_status_label()
 	_bar_drawn = _bar_key()
-	if has_video:
-		var step := int(_state.get("seek_step", 10))
-		for spec in [[STEP_BACK, "−%d s" % step, -0.085], [STEP_FORWARD, "+%d s" % step, 0.085]]:
-			if toolbar.buttons != toolbar.DEFAULT:
-				break
-			_button(
-				int(spec[0]),
-				str(spec[1]),
-				Vector2(float(spec[2]), -0.032),
-				Vector2(0.12, 0.04),
-				_can_seek()
-			)
-			var chip: Dictionary = _buttons.back()
-			chip.base_color = CARD
-			chip.foreground = Color(0.84, 0.90, 0.95)
-			chip.node.material_override.set_shader_parameter("surface_color", CARD)
-			chip.node.material_override.set_shader_parameter("corner_radius", 0.02)
-			var chip_label: Label3D = chip.node.get_child(0)
-			chip_label.font_size = 15
-			chip_label.modulate = chip.foreground if _can_seek() else MUTED * Color(0.7, 0.7, 0.7)
-	if has_video and toolbar.buttons != toolbar.DEFAULT:
-		var width := minf(0.16, 1.08 / maxi(toolbar.buttons.size(), 1))
-		var icons := [
-			"−",
-			"+",
-			"|◀",
-			"▶|",
-			"◀",
-			"▶",
-			"M",
-			"A",
-			"CC",
-			"↔",
-			"K",
-			"L/R",
-			"×",
-			"★",
-			"↻",
-			"A",
-			"B",
-			"≡"
-		]
-		for i in toolbar.buttons.size():
-			var id: String = toolbar.buttons[i]
-			var label := I18n.t(toolbar.BUTTONS[id])
-			var x := (i - (toolbar.buttons.size() - 1) / 2.0) * width
-			_button(
-				SHORTCUT + i,
-				icons[toolbar.BUTTONS.keys().find(id)],
-				Vector2(x, -0.032),
-				Vector2(width - 0.008, 0.04),
-				true
-			)
-			_tips[SHORTCUT + i] = label
 	_seek_bar(BAR_SEEK_Y)
 	_place_device_status(Vector2(0, HEADER_Y))
 	bookmarks.draw(false, false)
@@ -862,6 +818,8 @@ func _popup_is_open(key: String) -> bool:
 
 
 func _toggle_popup(key: String) -> void:
+	if key == "tools":
+		key = "info"
 	var close := _popup_is_open(key)
 	_finish_adjustment()
 	choices.reset()
@@ -1086,6 +1044,7 @@ func _transport_key() -> String:
 	return str(
 		[
 			toolbar.buttons,
+			shortcut_page,
 			_state.get("chapters", []),
 			_state.get("skip_marks", []),
 			_state.get("duration_ms", 0),
@@ -1137,6 +1096,7 @@ func _bar_key() -> String:
 	return str(
 		[
 			toolbar.buttons,
+			shortcut_page,
 			_state.get("chapters", []),
 			_state.get("skip_marks", []),
 			_state.get("crop_mode", ""),
@@ -1477,6 +1437,14 @@ func _activate_hit(hit: Dictionary) -> void:
 
 
 func _activate(target: int) -> void:
+	if target == SHORTCUT_PAGE:
+		shortcut_page = (
+			(shortcut_page + 1) % maxi(1, ceili(toolbar.buttons.size() / float(SHORTCUT_PAGE_SIZE)))
+		)
+		refresh()
+		return
+	if playback_popups.activate_tab(target):
+		return
 	if target >= SHORTCUT and target < SHORTCUT + toolbar.buttons.size():
 		var id: String = toolbar.buttons[target - SHORTCUT]
 		if id in ["chapters", "speed"]:
@@ -1594,7 +1562,13 @@ func _update_highlights() -> void:
 		var popup_active: bool = (
 			section == 0
 			and (
-				(POPUP_TARGETS.has(button.target) and _popup_is_open(POPUP_TARGETS[button.target]))
+				(
+					(
+						POPUP_TARGETS.has(button.target)
+						and playback_popups.hub(POPUP_TARGETS[button.target]).any(_popup_is_open)
+					)
+					or (button.target == QUEUE_SETTINGS and _popup_is_open("queue"))
+				)
 				or (button.target == BookmarkMenu.LIST and bookmarks.opened)
 			)
 		)

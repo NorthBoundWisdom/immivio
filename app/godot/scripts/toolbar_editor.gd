@@ -70,3 +70,16 @@ func rows() -> Array:
 			{"key": id, "label": I18n.t(BUTTONS[id]), "value": id in buttons, "switch": true}
 		)
 	return result
+
+
+static func icon(id: String) -> String:
+	return (
+		{
+			"audio_next": "audio",
+			"subtitle_next": "subtitle",
+			"mirror_video": "mirror",
+			"speed": "time",
+			"add_bookmark": "bookmark_add"
+		}
+		. get(id, id)
+	)

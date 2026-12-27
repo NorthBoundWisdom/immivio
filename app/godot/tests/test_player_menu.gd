@@ -614,7 +614,7 @@ func _run() -> void:
 		click(menu, Menu.QUICK_CLOSE) and menu.popup_snapshot().quick_open.is_empty(),
 		"Popup close returns to the same toolbar"
 	)
-	var eye_order_target := Menu.IPD_SETTINGS
+	var eye_order_target := Menu.PlaybackPopups.tab_target("ipd")
 	check(not click(menu, eye_order_target), "Mono playback omits unavailable IPD controls")
 	check(
 		video.select_audio_track(2) and video.audio_track_id == 2,
@@ -961,7 +961,7 @@ func _run() -> void:
 	check(not shown.call(109), "System volume has no in-app slider")
 	check(
 		(
-			click(menu, 12)
+			click(menu, 808)
 			and menu.popup_snapshot().quick_open == "info"
 			and menu.section == 0
 			and menu.text_snapshot().contains("7680 x 3840 | hevc")

@@ -9,7 +9,7 @@ const ROW := 2100
 const DELETE := 2200
 const GROUP := 2300
 const ROWS := 5
-const LANE_Y := -0.038
+const LANE_Y := -0.034
 const Timeline := preload("res://scripts/timeline_markers.gd")
 var menu: Node3D
 var opened := false

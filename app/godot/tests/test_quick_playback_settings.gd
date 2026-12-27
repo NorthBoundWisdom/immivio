@@ -91,8 +91,8 @@ func _run() -> void:
 		"The toolbar omits the packed-alpha override and temporary scene passthrough"
 	)
 	var sides := {
-		-1: [12, Menu.SYNC_SETTINGS, Menu.QUEUE_SETTINGS, Menu.BROWSE, Menu.QUICK_SPEED],
-		1: [110, Menu.MODE, Menu.QUICK_COLOR]
+		-1: [Menu.BROWSE, Menu.QUEUE_SETTINGS, Menu.QUICK_SPEED],
+		1: [110, Menu.MODE, Menu.QUICK_COLOR, 808]
 	}
 	for side in sides:
 		var targets: Array = sides[side]

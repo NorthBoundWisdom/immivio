@@ -156,7 +156,8 @@ func _run() -> void:
 	menu.refresh()
 	check(
 		(
-			click(menu, Menu.IPD_SETTINGS)
+			click(menu, Menu.MODE)
+			and click(menu, Menu.PlaybackPopups.tab_target("ipd"))
 			and menu.popup_snapshot().quick_open == "ipd"
 			and menu.global_transform == fixed
 		),

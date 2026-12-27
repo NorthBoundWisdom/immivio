@@ -135,6 +135,10 @@ func _run() -> void:
 				continue
 			var metadata: Dictionary = surface._capture_metadata(Surface.capture_pose(menu))
 			menu.test_activate(target)
+			check(
+				menu._popup_is_open(Menu.POPUP_TARGETS[target]),
+				"Direct routing opens requested page %d" % target
+			)
 			if target == Menu.QUICK_SCREEN:
 				_check_screen_layout_buttons(menu)
 			menu.position.x += .0007

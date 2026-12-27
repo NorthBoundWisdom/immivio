@@ -2,6 +2,14 @@ extends RefCounted
 
 # Original vector glyphs, generated once and shared by both ray menus.
 const PATHS := {
+	"frame_back": '<path d="M5 5V19M19 5L9 12L19 19Z"/>',
+	"frame_forward": '<path d="M19 5V19M5 5L15 12L5 19Z"/>',
+	"mirror": '<path d="M12 3V21M9 6L3 18H9ZM15 6L21 18H15Z"/>',
+	"chroma":
+	'<circle cx="9" cy="9" r="6"/><circle cx="15" cy="9" r="6"/><circle cx="12" cy="15" r="6"/>',
+	"skip_intro": '<path d="M3 5V19M7 6L15 12L7 18ZM20 5V19"/>',
+	"skip_outro": '<path d="M4 5V19M9 6L17 12L9 18ZM21 5V19M17 3H21M17 21H21"/>',
+	"chapters": '<path d="M3 5H21V19H3ZM9 5V19M15 5V19"/>',
 	"provider_fnos":
 	'<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 17V7H16M8 12H14"/>',
 	"provider_emby":

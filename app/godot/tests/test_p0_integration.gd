@@ -164,6 +164,7 @@ func run() -> void:
 		video.sound_warning and menu.text_snapshot().contains("Continue without sound"),
 		"Probe prompts for silent playback"
 	)
+	menu.test_activate(808)
 	menu.test_activate(12)
 	check(menu.text_snapshot().contains("2.00 MiB/s"), "Live network information")
 	bridge.mpv_state.emit(7, '{"source_epoch_change":{"previous":1,"next":2}}')
@@ -194,8 +195,8 @@ func option(key: String, value: Variant) -> void:
 
 
 func sound() -> void:
-	menu.test_activate(808)
-	menu.test_activate(810)
+	menu.test_activate(menu.QUICK_SPEED)
+	menu.test_activate(menu.PlaybackPopups.tab_target("audio"))
 	check(menu.text_snapshot().contains("Boost quiet sounds"), "Playback popup available")
 	option("gain_step", 24)
 	option("quiet_boost", true)
@@ -220,15 +221,18 @@ func sound() -> void:
 	option("secondary_delay_ms", -60000)
 	option("audio_delay_ms", 10000)
 	check(bridge.calls.has(["sync", 8, 60000, 10000, -60000]), "Full three-channel timing")
-	menu.test_activate(813)
+	menu.test_activate(110)
+	menu.test_activate(menu.PlaybackPopups.tab_target("appearance"))
 	for pair in [
 		["subtitle_backdrop", true],
 		["subtitle_line", 2],
+		["subtitle_style", "black_lemon_bold"],
 		["subtitle_eye", 1],
 		["subtitle_pop_out", 60.0],
-		["subtitle_tint", "cyan"],
-		["subtitle_style", "black_lemon_bold"]
+		["subtitle_tint", "cyan"]
 	]:
+		if pair[0] == "subtitle_eye":
+			menu.test_activate(menu.PlaybackPopups.tab_target("caption_depth"))
 		option(pair[0], pair[1])
 		check(video.get(pair[0]) == pair[1], pair[0])
 	video.subtitles.text = "first\nsecond"
@@ -258,7 +262,8 @@ func sound() -> void:
 
 
 func viewing() -> void:
-	menu.test_activate(811)
+	menu.test_activate(menu.MODE)
+	menu.test_activate(menu.PlaybackPopups.tab_target("picture"))
 	option("edit_locked", true)
 	option("video_aspect_factor", 1.5)
 	check(video.video_aspect_factor == 1.0, "Screen edit lock blocks aspect changes")
@@ -291,7 +296,8 @@ func viewing() -> void:
 		"Per-eye ratio and manual trim"
 	)
 	check(video.material.get_shader_parameter("mirror_axes") == Vector2.ONE, "Both flip axes")
-	menu.test_activate(812)
+	menu.test_activate(menu.QUICK_COLOR)
+	menu.test_activate(menu.PlaybackPopups.tab_target("passthrough"))
 	option("chroma", true)
 	option("chroma_preset", "blue")
 	option("chroma_similarity", 0.65)
@@ -420,7 +426,8 @@ func viewing() -> void:
 
 func transport() -> void:
 	video.requested_play = true
-	menu.test_activate(810)
+	menu.test_activate(menu.QUICK_SPEED)
+	menu.test_activate(menu.PlaybackPopups.tab_target("playback"))
 	option("skip_intro", 30)
 	option("skip_outro", 60)
 	video.open_local(URI, "episode.mp4", 75000)
@@ -449,7 +456,7 @@ func transport() -> void:
 		menu.action_requested.emit("add_bookmark")
 	app.test_show_player_menu()
 	menu.test_activate(808)
-	menu.test_activate(815)
+	menu.test_activate(menu.PlaybackPopups.tab_target("repeat"))
 	menu.test_activate(830)
 	menu.test_activate(830)
 	check(
@@ -460,7 +467,7 @@ func transport() -> void:
 	check(video.bookmark_loop.active and video.control.target_ms == 40000, "Loop starts at A")
 	app.test_show_player_menu()
 	menu.test_activate(808)
-	menu.test_activate(816)
+	menu.test_activate(menu.PlaybackPopups.tab_target("toolbar"))
 	menu.test_activate(841)
 	check(
 		(
@@ -583,7 +590,7 @@ func servers() -> void:
 	state()
 	app.test_show_player_menu()
 	menu.test_activate(808)
-	menu.test_activate(814)
+	menu.test_activate(menu.PlaybackPopups.tab_target("chapters"))
 	check(menu.text_snapshot().contains("Second"), "Server chapter list")
 	var ray := menu.to_global(Vector3(menu.BAR_SEEK_X, menu.BAR_SEEK_Y, 1))
 	menu.update_pointer("right_hand", ray, -menu.global_basis.z, true)

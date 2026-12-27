@@ -16,6 +16,36 @@ func _initialize() -> void:
 	_run.call_deferred()
 
 
+func check_actions(menu: Node3D, seen: Array) -> void:
+	var actions: Array = []
+	for button in menu.controls_snapshot():
+		var rect: Rect2 = button.rect
+		if button.target >= Menu.BookmarkMenu.GROUP:
+			check(rect.position.y > Menu.BAR_SEEK_Y + .025, "Marker clears seek hit area")
+		check(not is_equal_approx(rect.get_center().y, -.032), "No middle text row")
+		if not is_equal_approx(rect.get_center().y, .025):
+			continue
+		var diameter := .076 if button.target == 102 else .056
+		check(rect.size.is_equal_approx(Vector2.ONE * diameter), "Uniform transport diameter")
+		check(absf(rect.get_center().x) + diameter * .5 < Menu.BAR_WIDTH * .5, "Inside bar")
+		for other in actions:
+			check(not rect.intersects(other), "Transport icons do not overlap")
+		actions.append(rect)
+		if button.target >= Menu.SHORTCUT and button.target < Menu.SHORTCUT_PAGE:
+			var id: String = menu.toolbar.buttons[button.target - Menu.SHORTCUT]
+			seen.append(id)
+			var children: Array = button.node.children
+			check(
+				(
+					children.size() == 2
+					and children[0].text.is_empty()
+					and children[1].material_override.albedo_texture_id != 0
+					and preload("res://scripts/menu_icons.gd").PATHS.has(menu.toolbar.icon(id))
+				),
+				"Vector shortcut " + id
+			)
+
+
 func _run() -> void:
 	var state := {
 		"has_video": true,
@@ -153,7 +183,11 @@ func _run() -> void:
 		var close: Dictionary = menu.controls_snapshot().filter(func(button): return button.target == 107)[0]
 		check(
 			(
-				not title_rect.intersects(battery_rect)
+				is_equal_approx(title_rect.size.y, battery_rect.size.y)
+				and is_equal_approx(close.rect.size.y, battery_rect.size.y)
+				and is_equal_approx(close.rect.get_center().y, title_rect.get_center().y)
+				and is_equal_approx(status.position.y, title_rect.get_center().y)
+				and not title_rect.intersects(battery_rect)
 				and not battery_rect.intersects(close.rect)
 				and close.rect.position.x > battery_rect.end.x
 			),
@@ -185,6 +219,14 @@ func _run() -> void:
 		is_equal_approx(menu.backdrop_snapshot().mesh.size.y, .20),
 		"The timeline backdrop has no retired title or settings-row padding"
 	)
+	check_actions(menu, [])
+	menu.toolbar.restore(menu.toolbar.BUTTONS.keys())
+	menu.refresh()
+	var seen: Array = []
+	for i in 4:
+		check_actions(menu, seen)
+		menu.test_activate(Menu.SHORTCUT_PAGE)
+	check(seen == menu.toolbar.BUTTONS.keys(), "All custom shortcuts retain editor order")
 	menu.free()
 	for failure in failures:
 		push_error(failure)

@@ -1,5 +1,8 @@
 {
   "zh": {
+    "3D / PGS": "3D / PGS",
+    "Skip / Frame": "跳过 / 逐帧",
+    "Playback & timing": "播放与同步",
     "Network media": "网络媒体",
     "Shared folders (SMB)": "共享文件夹 (SMB)",
     "Local media libraries (DLNA)": "局域网媒体库 (DLNA)",
@@ -717,6 +720,9 @@
     "Delay unsupported by player": "播放器不支持此延迟"
   },
   "zh_Hant": {
+    "3D / PGS": "3D / PGS",
+    "Skip / Frame": "跳過 / 逐格",
+    "Playback & timing": "播放與同步",
     "Network media": "網路媒體",
     "Shared folders (SMB)": "共用資料夾 (SMB)",
     "Local media libraries (DLNA)": "區域網路媒體庫 (DLNA)",
@@ -1434,6 +1440,9 @@
     "Delay unsupported by player": "播放器不支援此延遲"
   },
   "ja": {
+    "3D / PGS": "3D / PGS",
+    "Skip / Frame": "スキップ / コマ送り",
+    "Playback & timing": "再生と同期",
     "Network media": "ネットワークメディア",
     "Shared folders (SMB)": "共有フォルダー (SMB)",
     "Local media libraries (DLNA)": "LAN メディアライブラリ (DLNA)",
@@ -2151,6 +2160,9 @@
     "Delay unsupported by player": "プレーヤーがこの遅延に対応していません"
   },
   "es": {
+    "3D / PGS": "3D / PGS",
+    "Skip / Frame": "Saltar / Fotograma",
+    "Playback & timing": "Reproducción y sincronización",
     "Network media": "Multimedia en red",
     "Shared folders (SMB)": "Carpetas compartidas (SMB)",
     "Local media libraries (DLNA)": "Bibliotecas multimedia locales (DLNA)",
@@ -2868,6 +2880,9 @@
     "Delay unsupported by player": "El reproductor no admite este retraso"
   },
   "ko": {
+    "3D / PGS": "3D / PGS",
+    "Skip / Frame": "건너뛰기 / 프레임",
+    "Playback & timing": "재생 및 동기화",
     "Network media": "네트워크 미디어",
     "Shared folders (SMB)": "공유 폴더(SMB)",
     "Local media libraries (DLNA)": "로컬 미디어 라이브러리(DLNA)",
@@ -3585,6 +3600,9 @@
     "Delay unsupported by player": "플레이어에서 이 지연을 지원하지 않습니다"
   },
   "de": {
+    "3D / PGS": "3D / PGS",
+    "Skip / Frame": "Sprung / Einzelbild",
+    "Playback & timing": "Wiedergabe und Timing",
     "Network media": "Netzwerkmedien",
     "Shared folders (SMB)": "Freigegebene Ordner (SMB)",
     "Local media libraries (DLNA)": "Lokale Mediatheken (DLNA)",
