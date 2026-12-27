@@ -151,6 +151,7 @@
       <div class="wrap doc">
         <nav class="toc" aria-label="本页目录">
           <p>本页目录</p>
+          <a href="#v1-1-0">v1.1.0</a>
           <a href="#v1-0-9">v1.0.9</a>
           <a href="#v1-0-8">v1.0.8</a>
           <a href="#v1-0-7">v1.0.7</a>
@@ -167,6 +168,18 @@
           ><a href="#v0-9-0">v0.9.0</a><a href="#channels">安装包与渠道</a>
         </nav>
         <article class="prose">
+          <section id="v1-1-0" class="release">
+            <div class="release-head">
+              <h2>v1.1.0</h2>
+              <time datetime="2026-12-27">2026 年 12 月 27 日</time>
+            </div>
+            <ul>
+              <li>升级底层播放与稳定性：整合 mpv/FFmpeg 解码与网络补丁、零拷贝渲染桥接与 OpenXR 合成层扩展，优化 SMB、MP4 交错流、HTTP/DLNA、媒体服务器、本地存储扫描与 PICO 手势输入仲裁。</li>
+              <li>新增立体瞳距（IPD）与垂直对齐、立体对焦与景深、空间锁定、2D/3D/VR180/360° 自动布局识别、色度抠像与窗口透视、自动/手动裁剪与翻转，以及合成器实时调色。</li>
+              <li>新增 A-B 循环、Emby 章节与进度条预览、向后逐帧步进、±60 秒主/双语字幕同步微调、自定义播放栏快捷键、外接键鼠/手柄控制，以及德语、韩语和西班牙语界面。</li>
+              <li>重构播放主面板与全部子面板交互布局：统一图标规格与多标签页固定高度（消除切换跳动），在立体视频主面板直出视频模式与瞳距（IPD）入口，并将调色整合进“更多”面板。</li>
+            </ul>
+          </section>
           <section id="v1-0-9" class="release">
             <div class="release-head">
               <h2>v1.0.9</h2>

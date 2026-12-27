@@ -6,6 +6,22 @@
 
 Newest first, with the main changes that affect everyday use. Unreleased items are not yet part of a public release. Versions 0.6.0 and earlier belong to the original project. Photo viewing, cloud drives and AI 3D conversion appear only as historical features and were removed later; see the [README](README.md) for current capabilities.
 
+## 1.1.0 — 2026-12-27
+
+**中文**
+
+- 升级底层播放与稳定性：整合 mpv/FFmpeg 解码与网络补丁、零拷贝渲染桥接与 OpenXR 合成层扩展，优化 SMB、MP4 交错流、HTTP/DLNA、媒体服务器、本地存储扫描与 PICO 手势输入仲裁。
+- 新增完整 VR 观影能力：支持立体瞳距（IPD）与垂直对齐、立体对焦与景深、空间锁定、2D/3D/VR180/360° 自动布局识别、色度抠像与窗口透视、自动/手动裁剪与翻转，以及合成器实时调色。
+- 强化播放与交互体验：新增 A-B 循环、Emby 章节与进度条预览、向后逐帧步进、±60 秒主/双语字幕同步微调、自定义播放栏快捷键、外接键鼠/手柄控制，以及德语、韩语和西班牙语界面。
+- 重构播放主面板与全部子面板交互布局：统一图标规格与多标签页固定高度（消除切换跳动），在立体视频主面板直出视频模式与瞳距（IPD）入口，并将调色整合进“更多”面板。
+
+**English**
+
+- Upgraded playback performance and stability with patched mpv/FFmpeg decoding and network policies, a zero-copy render bridge, OpenXR layer extensions, and fixes across SMB, MP4 interleaving, HTTP/DLNA, media servers, storage scanning, and PICO hand-input arbitration.
+- Added core VR viewing features: stereoscopic IPD & vertical alignment, stereo focus/size, space lock, automatic 2D/3D/VR180/360° layout detection, chroma-key & window passthrough, auto/manual crop and mirror flip, and compositor color grading.
+- Expanded playback controls and localization: A-B repeat, Emby chapters & seek previews, backward frame-step, ±60 s primary/secondary subtitle sync, customizable playback bar shortcuts, external keyboard/mouse/gamepad input, and German, Korean, and Spanish translations.
+- Rebuilt the playback bar and all sub-panel popups on a unified Obsidian Glass grid with uniform icons, fixed-height tabbed hubs (no window height jumping), direct Video mode and stereo IPD buttons on the main bar, and Color grading folded into More.
+
 ## 1.0.9 — 2026-12-12
 
 **中文**
