@@ -296,7 +296,7 @@ func viewing() -> void:
 		"Per-eye ratio and manual trim"
 	)
 	check(video.material.get_shader_parameter("mirror_axes") == Vector2.ONE, "Both flip axes")
-	menu.test_activate(menu.QUICK_COLOR)
+	menu.test_activate(menu.MODE)
 	menu.test_activate(menu.PlaybackPopups.tab_target("passthrough"))
 	option("chroma", true)
 	option("chroma_preset", "blue")

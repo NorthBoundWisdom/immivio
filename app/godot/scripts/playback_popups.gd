@@ -28,13 +28,13 @@ func _init(owner: Node3D) -> void:
 
 const HUBS := [
 	["speed", "playback", "audio", "sync"],
-	["mode", "screen", "picture", "ipd"],
-	["color", "passthrough"],
+	["mode", "screen", "picture", "passthrough"],
+	["ipd"],
 	["subtitles", "appearance", "caption_depth"],
-	["info", "chapters", "repeat", "toolbar"]
+	["info", "color", "chapters", "repeat", "toolbar"]
 ]
-const HUB_HEIGHTS := {"speed": .58, "mode": .86, "color": .78, "subtitles": .66, "info": .66}
-const PAGE_SIZE := 4
+const HUB_HEIGHTS := {"speed": .58, "mode": .86, "ipd": .86, "subtitles": .66, "info": .78}
+const PAGE_SIZE := 5
 const TAB_LABELS := {
 	"speed": "Playback speed",
 	"playback": "Skip / Frame",
@@ -110,10 +110,9 @@ const FIELD_X := FIELD_RIGHT - FIELD_W / 2
 const CONTROL_H := .050
 const ARROW_W := .09
 const GAP := .015
-const INFO_TOP := .840
 const INFO_BOTTOM := .405
 const INFO_PIXELS := int((CONTENT_W - 2 * LABEL_PAD) / .0012)
-const PAGE_SIZE_REPEAT := 3
+const PAGE_SIZE_REPEAT := 4
 var cursor_y := 0.0
 var pitch := ROW_PITCH
 var visible_tracks := 3
@@ -235,7 +234,7 @@ func _frame(height: float, close_target: int, footer: bool = true) -> float:
 
 
 func list_panel(title: String, count: int, close_target: int) -> float:
-	var y := _frame(HUB_HEIGHTS.info, close_target) - HEADER_DROP
+	var y := _frame(.66, close_target) - HEADER_DROP
 	var heading := _text(I18n.t(title) + " · %d" % count, X_LEFT, y, CONTENT_W / 2, 20)
 	heading.font = menu.ui_font_bold()
 	return y
@@ -843,9 +842,10 @@ func draw(key: String) -> void:
 		"chapters", "repeat", "toolbar":
 			_list(key, state)
 		"info":
-			_row_card((INFO_TOP + INFO_BOTTOM) / 2, INFO_TOP - INFO_BOTTOM)
+			var info_top := cursor_y + ROW_H / 2
+			_row_card((info_top + INFO_BOTTOM) / 2, info_top - INFO_BOTTOM)
 			menu._info = menu._label(
-				info_text(), Vector3(X_LEFT + LABEL_PAD, INFO_TOP - LABEL_PAD, .004), 16
+				info_text(), Vector3(X_LEFT + LABEL_PAD, info_top - LABEL_PAD, .004), 16
 			)
 			menu._info.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 			menu._info.vertical_alignment = VERTICAL_ALIGNMENT_TOP

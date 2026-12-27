@@ -56,11 +56,8 @@ func _run() -> void:
 	menu.test_activate(Menu.QUICK_CLOSE)
 	state.stereo = false
 	menu.refresh()
-	menu.test_activate(Menu.MODE)
 	check(
-		not menu.controls_snapshot().any(
-			func(button): return button.target == Menu.PlaybackPopups.tab_target("ipd")
-		),
+		not menu.controls_snapshot().any(func(button): return button.target == Menu.IPD_SETTINGS),
 		"Unavailable mono IPD button is omitted"
 	)
 	menu.free()

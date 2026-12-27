@@ -603,7 +603,8 @@ func _run() -> void:
 	)
 	check(
 		(
-			click(menu, Menu.QUICK_COLOR)
+			click(menu, 808)
+			and click(menu, Menu.PlaybackPopups.tab_target("color"))
 			and menu.popup_snapshot().quick_open == "color"
 			and menu.section == 0
 			and menu.visible
@@ -614,8 +615,7 @@ func _run() -> void:
 		click(menu, Menu.QUICK_CLOSE) and menu.popup_snapshot().quick_open.is_empty(),
 		"Popup close returns to the same toolbar"
 	)
-	var eye_order_target := Menu.PlaybackPopups.tab_target("ipd")
-	check(not click(menu, eye_order_target), "Mono playback omits unavailable IPD controls")
+	check(not click(menu, Menu.IPD_SETTINGS), "Mono playback omits unavailable IPD controls")
 	check(
 		video.select_audio_track(2) and video.audio_track_id == 2,
 		"Retained track preferences use native track IDs without an audio toolbar button"
@@ -779,7 +779,7 @@ func _run() -> void:
 	var order_calls := host.calls.size()
 	check(
 		(
-			click(menu, eye_order_target)
+			click(menu, Menu.IPD_SETTINGS)
 			and menu.popup_snapshot().quick_open == "ipd"
 			and click(menu, Menu.EYE_SWAP)
 			and video.swap_eyes
@@ -810,7 +810,7 @@ func _run() -> void:
 	check(
 		(
 			menu._caption("eyes") == "L / R"
-			and click(menu, eye_order_target)
+			and click(menu, Menu.IPD_SETTINGS)
 			and click(menu, Menu.EYE_SWAP)
 			and video.swap_eyes
 			and menu._caption("eyes") == "R / L"

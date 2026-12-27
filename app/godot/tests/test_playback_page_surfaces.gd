@@ -184,7 +184,7 @@ func _run() -> void:
 		var entry: int = (
 			{
 				Menu.QUICK_SCREEN: Menu.MODE,
-				Menu.IPD_SETTINGS: Menu.MODE,
+				Menu.QUICK_COLOR: 808,
 				Menu.SYNC_SETTINGS: Menu.QUICK_SPEED,
 				12: 808
 			}

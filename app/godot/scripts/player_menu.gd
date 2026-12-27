@@ -690,12 +690,10 @@ func _draw_transport() -> void:
 		left.append([BookmarkMenu.LIST, "bookmark", "Bookmarks"])
 	if _state.get("bookmark_undo", false):
 		left.append([BookmarkMenu.UNDO, "undo", "Undo delete"])
-	var right := [
-		[110, "subtitle", "Subtitles"],
-		[MODE, "view_mode", "Video mode"],
-		[QUICK_COLOR, "adjust", "Color grading"],
-		[808, "more", "More"]
-	]
+	var right := [[110, "subtitle", "Subtitles"], [MODE, "view_mode", "Video mode"]]
+	if _enabled("stereo_view"):
+		right.append([IPD_SETTINGS, "eyes", "IPD"])
+	right.append([808, "more", "More"])
 	var custom: bool = toolbar.buttons != toolbar.DEFAULT
 	var wide: bool = custom and toolbar.buttons.size() > 4
 	for side in [-1, 1]:

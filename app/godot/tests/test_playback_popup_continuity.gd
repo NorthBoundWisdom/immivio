@@ -115,6 +115,9 @@ func _run() -> void:
 		menu.curve_radius = 0.0 if geometry == 0 else 1.6
 		menu._reset_navigation()
 		menu.refresh()
+		var bar := menu.controls_snapshot().map(func(button): return button.target)
+		check(bar.has(Menu.MODE) and bar.has(Menu.IPD_SETTINGS), "Stereo exposes mode and IPD")
+		check(bar.has(808) and not bar.has(Menu.QUICK_COLOR), "More owns color grading")
 		var original := transport_ids(menu)
 		state.position_ms = 10000
 		surface.content_bounds = Rect2()

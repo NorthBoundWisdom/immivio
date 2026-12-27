@@ -90,9 +90,9 @@ func _run() -> void:
 		button(menu, 104).is_empty() and button(menu, Menu.TEMP_PASSTHROUGH).is_empty(),
 		"The toolbar omits the packed-alpha override and temporary scene passthrough"
 	)
+	check(button(menu, Menu.QUICK_COLOR).is_empty(), "Color grading lives in More")
 	var sides := {
-		-1: [Menu.BROWSE, Menu.QUEUE_SETTINGS, Menu.QUICK_SPEED],
-		1: [110, Menu.MODE, Menu.QUICK_COLOR, 808]
+		-1: [Menu.BROWSE, Menu.QUEUE_SETTINGS, Menu.QUICK_SPEED], 1: [110, Menu.MODE, 808]
 	}
 	for side in sides:
 		var targets: Array = sides[side]
@@ -175,7 +175,8 @@ func _run() -> void:
 	)
 	check(
 		(
-			click(menu, Menu.QUICK_COLOR)
+			click(menu, 808)
+			and click(menu, Menu.PlaybackPopups.tab_target("color"))
 			and menu.popup_snapshot().quick_open == "color"
 			and menu.section == 0
 		),

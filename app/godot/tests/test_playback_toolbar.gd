@@ -1,4 +1,9 @@
 extends SceneTree
+const ACTIVE_TABS := {
+	Menu.MODE: ["mode", "screen", "picture", "passthrough"],
+	Menu.IPD_SETTINGS: ["ipd"],
+	808: ["info", "color", "chapters", "repeat", "toolbar"]
+}
 const Menu := preload("res://scripts/player_menu.gd")
 var failures: Array[String] = []
 var checks := 0
@@ -260,7 +265,7 @@ func check_hubs(menu: Node3D, state: Dictionary) -> void:
 	var bar := {}
 	for button in menu.controls_snapshot():
 		bar[button.target] = true
-	var heights := [.58, .86, .78, .66, .66]
+	var heights := [.58, .86, .86, .66, .78]
 	for geometry in [0, 1, 2, 3]:
 		for dense in [true, false]:
 			state.geometry = geometry
@@ -295,7 +300,7 @@ func check_hubs(menu: Node3D, state: Dictionary) -> void:
 							"Last subtitle reachable"
 						)
 					if key == "repeat":
-						check(targets.has(832) and not targets.has(833), "Three repeat rows")
+						check(targets.has(833) and not targets.has(834), "Four repeat rows")
 						menu.test_activate(829)
 						check_layout(menu, bar, key, heights[index])
 					count += 1
@@ -340,6 +345,12 @@ func check_layout(menu: Node3D, bar: Dictionary, key: String, height: float) -> 
 	var rects := {}
 	for button in menu.controls_snapshot():
 		if bar.has(button.target):
+			if ACTIVE_TABS.has(button.target):
+				var selected: bool = button.node.material_override.surface_color == menu.SELECTED
+				check(
+					selected == (key in ACTIVE_TABS[button.target]),
+					"%s highlight %d" % [key, button.target]
+				)
 			continue
 		var rect: Rect2 = button.rect
 		var target: int = button.target
