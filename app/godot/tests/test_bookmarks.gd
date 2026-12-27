@@ -146,7 +146,7 @@ func _run() -> void:
 		"Corrupt latest generation falls back to previous bank"
 	)
 	var future := FileAccess.open(damaged._path(id, 0), FileAccess.WRITE)
-	future.store_string('{"schema_version":2}')
+	future.store_string('{"schema_version":3}')
 	future.close()
 	var protected := Store.new(damaged_path)
 	check(

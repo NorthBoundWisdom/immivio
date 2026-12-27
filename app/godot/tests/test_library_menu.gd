@@ -960,7 +960,7 @@ func _run() -> void:
 			and menu.rows[language_index].value == "zh"
 			and (
 				menu.rows[language_index].choices.map(func(option): return option.label)
-				== ["System", "简体中文", "繁體中文", "日本語", "English"]
+				== ["System", "简体中文", "繁體中文", "日本語", "English", "Español", "한국어", "Deutsch"]
 			)
 		),
 		"General groups all languages in one dropdown, each named in itself"

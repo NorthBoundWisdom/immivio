@@ -71,7 +71,7 @@ func _run() -> void:
 			menu.rows.filter(func(row): return row.get("key", "") == "language").size() == 1
 			and menu.rows.any(func(row): return row.get("key", "") == "history")
 		),
-		"One row per setting; language is not five separate rows"
+		"All languages share one settings row"
 	)
 	var open_id := target(menu, "language", null, "open")
 	var point := origin(menu, open_id)
@@ -84,11 +84,18 @@ func _run() -> void:
 	check(menu.choices.opened.is_empty(), "Other hand cannot open a captured dropdown")
 	menu.release_pointer("left_hand", point, -menu.global_basis.z, true)
 	check(
-		menu.choices.opened == "language" and menu.choices.popup.choices.size() == 5,
-		"Opening reveals the five languages"
+		(
+			menu.choices.opened == "language"
+			and menu.choices.popup.choices.size() == I18n.CHOICES.size()
+		),
+		"Opening reveals all language choices"
 	)
 	menu.stick_scroll(-1.0, 0.5)
-	check(events.is_empty(), "Stick scrolling never chooses a language")
+	check(
+		events.is_empty() and target(menu, "language", "de") >= 0,
+		"Scrolling reaches German without choosing a language"
+	)
+	menu.stick_scroll(1.0, 0.5)
 	var language_id := target(menu, "language", "zh")
 	point = origin(menu, language_id)
 	menu.press_pointer("left_hand", point, -menu.global_basis.z, true)

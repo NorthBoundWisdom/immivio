@@ -1,5 +1,7 @@
 extends RefCounted
-## Two text channels share the existing playback clock, delay and caption renderer.
+## Two text channels share the existing playback clock and caption renderer.
+const Timing := preload("res://scripts/file_subtitle_timing.gd")
+const Style := preload("res://scripts/subtitle_style.gd")
 const State := preload("res://scripts/mpv_subtitle_state.gd")
 const Methods := preload("res://scripts/platform_methods.gd")
 var video: Node
@@ -107,10 +109,28 @@ func observe(snapshot: Dictionary) -> void:
 	state.observe(cue, video.media.session_id, video.presentation_context())
 
 
-func compose() -> String:
+## Apply only after the bridge accepts the delay. Each channel validates incoming
+## cue timestamps against its own requested delay until the next selection.
+func apply_delays(primary: float, secondary: float) -> void:
+	video.subtitles.set_delay(Timing.delay(primary))
+	state.set_delay(Timing.delay(secondary))
+
+
+func track_delays(
+	memory: Timing, uri: String, primary: Dictionary, secondary: Dictionary
+) -> Dictionary:
+	var first := Timing.track_key(primary)
+	var second := Timing.track_key(secondary)
+	return {
+		"primary": memory.for_track(uri, first, true) if not first.is_empty() else 0.0,
+		"secondary": memory.for_track(uri, second) if not second.is_empty() else 0.0
+	}
+
+
+func compose(line := 0) -> String:
 	if video.subtitles.requested_track == 0:
 		return ""
-	var primary: String = video.subtitles.text
+	var primary := Style.display_text(video.subtitles.text, line)
 	if (
 		not enabled
 		or state.requested_track == primary_id()
@@ -118,4 +138,5 @@ func compose() -> String:
 		or primary_is_bitmap()
 	):
 		return primary
-	return state.text if primary.is_empty() else primary + "\n" + state.text
+	var second := Style.display_text(state.text, line)
+	return second if primary.is_empty() else primary + "\n" + second

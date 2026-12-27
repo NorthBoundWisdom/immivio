@@ -298,3 +298,53 @@ func key() -> Array:
 
 func test_activate(target: int, item: Dictionary, media_scope: String) -> void:
 	_activate(target, item, media_scope)
+
+
+## Selector payloads use permanent marker IDs. Refresh the rows from the new
+## snapshot after any change and send operations with the captured media scope.
+static func loop_rows(snapshot: Dictionary, start_id: String = "") -> Array:
+	var result := []
+	var markers: Array = snapshot.get("bookmarks", [])
+	var times := {}
+	for marker in markers:
+		times[marker.id] = int(marker.position_ms)
+	var a := int(times.get(start_id, -1))
+	for marker in markers:
+		if (
+			a >= 0
+			and int(marker.position_ms) - a < preload("res://scripts/bookmark_store.gd").MIN_LOOP_MS
+		):
+			continue
+		result.append(
+			{
+				"label": "Set A" if a < 0 else "Set B",
+				"operation": "select_a" if a < 0 else "save",
+				"position_ms": marker.position_ms,
+				"payload": {"a": marker.id} if a < 0 else {"a": start_id, "b": marker.id},
+				"scope": snapshot.get("bookmark_scope", "")
+			}
+		)
+	for segment in snapshot.get("bookmark_loops", []):
+		var active: bool = (
+			snapshot.get("bookmark_loop_active", false)
+			and snapshot.get("bookmark_loop", {}).get("id") == segment.id
+		)
+		result.append(
+			{
+				"label": "Disable loop" if active else "Enable loop",
+				"operation": "toggle",
+				"payload": {"id": segment.id},
+				"a_ms": segment.a_ms,
+				"b_ms": segment.b_ms,
+				"scope": snapshot.get("bookmark_scope", "")
+			}
+		)
+		result.append(
+			{
+				"label": "Delete loop",
+				"operation": "delete",
+				"payload": {"id": segment.id},
+				"scope": snapshot.get("bookmark_scope", "")
+			}
+		)
+	return result

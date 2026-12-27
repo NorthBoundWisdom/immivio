@@ -1,8 +1,17 @@
 extends RefCounted
 ## Shared UI catalog also packaged in the Android plugin for native account dialogs.
 ## User media titles, server names and unknown error codes pass through unchanged.
-const CHOICES := ["auto", "zh", "zh_Hant", "ja", "en"]
-const NAMES := {"auto": "System", "zh": "简体中文", "zh_Hant": "繁體中文", "ja": "日本語", "en": "English"}
+const CHOICES := ["auto", "zh", "zh_Hant", "ja", "en", "es", "ko", "de"]
+const NAMES := {
+	"auto": "System",
+	"zh": "简体中文",
+	"zh_Hant": "繁體中文",
+	"ja": "日本語",
+	"en": "English",
+	"es": "Español",
+	"ko": "한국어",
+	"de": "Deutsch"
+}
 static var translations: Dictionary = _load_catalog()
 static var language := resolve_locale(OS.get_locale())
 static var choice := "auto"
@@ -18,8 +27,8 @@ static func _load_catalog() -> Dictionary:
 
 static func resolve_locale(locale: String) -> String:
 	var parts := locale.replace("-", "_").to_lower().split("_")
-	if parts[0] == "ja":
-		return "ja"
+	if parts[0] in ["ja", "es", "ko", "de"]:
+		return parts[0]
 	if parts[0] != "zh":
 		return "en"
 	# Explicit script takes precedence over country (e.g. zh-Hans-TW).

@@ -1,5 +1,5 @@
 extends RefCounted
-## One palette for flat, curved and vertical text; bitmap captions retain source colors.
+## One palette for flat, curved and vertical text; bitmap tint is opt-in.
 const NAMES := ["White text", "Yellow text", "Cyan text", "Green text", "Dark text"]
 const INK := [Color.WHITE, Color("ffe080"), Color("8feaff"), Color("aff0a0"), Color("161a20")]
 
@@ -23,3 +23,9 @@ static func choices(value: int) -> Dictionary:
 	for i in NAMES.size():
 		options.append({"value": i, "label": NAMES[i]})
 	return {"key": "subtitle_palette", "value": index(value), "choices": options}
+
+
+## Map legacy palette indices without reinterpreting existing saved choices.
+static func style_id(value: Variant) -> String:
+	const Style := preload("res://scripts/subtitle_style.gd")
+	return Style.normalize(value) if value is String else Style.PRESETS[index(value)].value

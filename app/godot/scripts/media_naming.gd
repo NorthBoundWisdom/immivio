@@ -14,6 +14,8 @@ const _HALF_SBS := "hsbs|3dh|half[-_ ]?sbs|half[-_ ]*side[-_ ]*by[-_ ]*side"
 const _HALF_TB := "hou|htb|3dv|half[-_ ]?(?:ou|tb)|half[-_ ]*over[-_ ]*under"
 const _FULL_PACK := "lrf|rlf|sbsf|tbf|btf|ouf|3dhf|3dvf|full[-_ ]?(?:sbs|tb|ou)"
 const _BT := "btf?"
+## Frame-sequential 3D: the eyes alternate frame by frame in one ordinary track.
+const _FS3D := "fs3d|frame[-_ ]*seq(?:uential)?(?:[-_ ]*3d)?"
 const _MONO := "2d|mono"
 const _HALF := "180|vr180|180x180"
 const _FULL := "360|vr360"
@@ -25,7 +27,7 @@ const FOVS := [180, 190, 200, 220]
 const _ALPHA := "alpha|passthrough"
 const _FLAT := "flat|screen"
 static var _patterns := {}
-const SBS_METADATA := ["sbsl", "sbsr", "sbs2l", "sbs2r", "side_by_side", "right_left"]
+const SBS_METADATA := ["sbsl", "sbsr", "sbs2l", "sbs2r", "side_by_side", "left_right", "right_left"]
 const TB_METADATA := ["abl", "abr", "ab2l", "ab2r", "top_bottom", "bottom_top"]
 
 
@@ -35,13 +37,14 @@ static func has_stereo_metadata(format: Dictionary) -> bool:
 
 
 static func has_layout_marker(file_name: String) -> bool:
-	var name := file_name.get_file().get_basename()
+	var name := file_name.get_slice("?", 0).get_file().get_basename()
 	return (
 		_has(name, _SBS.replace("|3d|", "|"))
 		or _has(name, _RL)
 		or _has(name, _TB)
 		or _has(name, _BT)
 		or _has(name, _MONO)
+		or _has(name, _FS3D)
 	)
 
 
@@ -53,12 +56,19 @@ static func _has(name: String, alternatives: String) -> bool:
 	return _patterns[alternatives].search(name) != null
 
 
+## A stitched Insta360 original or preview has one equirectangular view.
+static func insta360(file_name: String) -> bool:
+	return file_name.get_slice("?", 0).get_extension().to_lower() in ["insv", "lrv"]
+
+
 ## What the name states. Keys appear only when stated: geometry, stereo, top_bottom, swap,
-## stereo_half, fisheye_fov, alpha, packed.
+## stereo_half, fisheye_fov, alpha, packed, frame_sequential.
 ## packed: an alpha-packed fisheye output (mask in the frame's corners, PTMediaServer
-## "_LR_180_FISHEYE_F180_alpha"); other alpha markers do not enable an effect.
+## "_LR_180_FISHEYE_F180_alpha"); other markers are advisory.
 static func from_name(file_name: String) -> Dictionary:
-	var name := file_name.get_file()
+	if insta360(file_name):
+		return {"geometry": Geometry.Geometry.EQUIRECT_360, "stereo": false}
+	var name := file_name.get_slice("?", 0).get_file()
 	if name.get_extension().length() in range(2, 5):
 		name = name.get_basename()
 	var result := {}
@@ -71,7 +81,17 @@ static func from_name(file_name: String) -> Dictionary:
 		result.geometry = Geometry.Geometry.HALF_EQUIRECT
 	elif _has(name, _FLAT):
 		result.geometry = Geometry.Geometry.FLAT
-	if _has(name, _TB) or _has(name, _BT):
+	if _has(name, _FS3D):
+		# The backend pairs the alternating frames into full side by side; RL puts the right eye first.
+		result.frame_sequential = true
+		result.stereo = true
+		result.top_bottom = false
+		result.stereo_half = false
+		if _has(name, _RL):
+			result.swap = true
+		if not result.has("geometry"):
+			result.geometry = Geometry.Geometry.FLAT
+	elif _has(name, _TB) or _has(name, _BT):
 		result.stereo = true
 		result.top_bottom = true
 		if _has(name, _BT):
@@ -83,10 +103,11 @@ static func from_name(file_name: String) -> Dictionary:
 		result.stereo = true
 	elif _has(name, _MONO):
 		result.stereo = false
-	if _has(name, _HALF_SBS) or _has(name, _HALF_TB):
-		result.stereo_half = true
-	elif _has(name, _FULL_PACK):
-		result.stereo_half = false
+	if not result.has("frame_sequential"):
+		if _has(name, _HALF_SBS) or _has(name, _HALF_TB):
+			result.stereo_half = true
+		elif _has(name, _FULL_PACK):
+			result.stereo_half = false
 	if _has(name, _ALPHA):
 		result.alpha = true
 		result.packed = (
@@ -95,6 +116,35 @@ static func from_name(file_name: String) -> Dictionary:
 			and not result.get("top_bottom", false)
 		)
 	return result
+
+
+## File formats and server metadata remain available with filename matching off.
+static func from_metadata(
+	file_name: String, metadata: Dictionary, match_filename := true
+) -> Dictionary:
+	var stated := from_name(file_name) if match_filename or insta360(file_name) else {}
+
+	var explicit_axis := match_filename and has_layout_marker(file_name)
+	# A webpage title can name a 3D game without describing the video's packing.
+	# Keep explicit layout markers and the actual stream/container metadata.
+	if metadata.get("web_handoff", false) and not explicit_axis:
+		stated.erase("stereo")
+	if metadata.get("web_handoff", false) and stated.has("frame_sequential"):
+		for key in ["frame_sequential", "stereo", "top_bottom", "stereo_half", "swap"]:
+			stated.erase(key)
+	var mode := str(metadata.get("video_3d_format", ""))
+	if (
+		explicit_axis
+		or insta360(file_name)
+		or mode not in ["HalfSideBySide", "FullSideBySide", "HalfTopAndBottom", "FullTopAndBottom"]
+	):
+		return stated
+	stated.stereo = true
+	stated.top_bottom = mode.ends_with("TopAndBottom")
+	stated.server_stereo = true
+	if not stated.has("stereo_half"):
+		stated.stereo_half = mode.begins_with("Half")
+	return stated
 
 
 ## The marker's lens, snapped to the choices the player offers.
@@ -120,12 +170,37 @@ static func _lens_fov(name: String) -> int:
 	return best
 
 
+static func vr180_shape(width: int, height: int) -> bool:
+	return height > 0 and width == height * 2
+
+
+## A numbered VR series and a resolution token can resolve a black opening.
+## This is only a provisional hint for a matching decoded size, never a forced tag.
+static func vr_series_hint(file_name: String, width: int, height: int) -> bool:
+	if width < 3840 or not vr180_shape(width, height):
+		return false
+	var name := file_name.get_file().replace("@", "_")
+	return _has(name, "[4-8]k") and _has(name, "(?:[a-z]{2,4}vr|vr[a-z]{2,4})[-_ ]?[0-9]{3,6}")
+
+
+## A longer series prefix only allows an extra check. Never assign a mode from it.
+static func vr_series_number(file_name: String) -> bool:
+	return _has(
+		file_name.get_file().replace("@", "_"), "(?:[a-z]{2,6}vr|vr[a-z]{2,6})[-_ ]?[0-9]{3,6}"
+	)
+
+
 ## Fills missing layout details from metadata and frame size. A 2:1 frame cannot distinguish
 ## a flat video, mono 360 and VR180 SBS, so it never supplies a projection or stereo marker.
 ## 3.2:1 and wider is a flat full-SBS film; a large square frame (2880 px and up) is 360
 ## top-bottom; stated top-bottom: square is 360.
 static func complete(
-	stated: Dictionary, width: int, height: int, format: Dictionary = {}, file_name: String = ""
+	stated: Dictionary,
+	width: int,
+	height: int,
+	format: Dictionary = {},
+	file_name: String = "",
+	infer_unmarked := true
 ) -> Dictionary:
 	stated = stated.duplicate()
 	# Generic "3D" says nothing about the packing axis. Container metadata fills that gap;
@@ -141,19 +216,21 @@ static func complete(
 		# MPV uses sbs2/ab2 for container SBS/TB generally; the "2" is not proof
 		# of half-resolution packing. Compression is a separate user/name/shape choice.
 	var aspect := float(width) / maxf(1.0, float(height))
+	var infer := infer_unmarked and not bool(stated.get("external_unknown", false))
 	var square := absf(aspect - 1.0) <= 0.04
 	var geometry := int(stated.get("geometry", -1))
 	var stacked := (
 		bool(stated.get("top_bottom", false))
 		or (
-			not stated.has("stereo")
+			infer
+			and not stated.has("stereo")
 			and square
 			and width >= 2880
-			and geometry != Geometry.Geometry.FISHEYE
+			and geometry in [-1, Geometry.Geometry.EQUIRECT_360]
 		)
 	)
 	if geometry < 0:
-		if stacked and square:
+		if stacked and square and not stated.get("server_stereo", false):
 			geometry = Geometry.Geometry.EQUIRECT_360
 		elif stacked:
 			geometry = Geometry.Geometry.FLAT
@@ -164,8 +241,10 @@ static func complete(
 		stereo = true
 	elif stated.has("stereo"):
 		stereo = stated.stereo
+	elif geometry == Geometry.Geometry.HALF_EQUIRECT and square:
+		stereo = false
 	elif geometry == Geometry.Geometry.FLAT:
-		stereo = aspect >= 3.2
+		stereo = infer and aspect >= 3.2
 	elif geometry == Geometry.Geometry.FISHEYE:
 		# Without an explicit layout, a single square lens is mono; a wide pair is SBS.
 		# Compressed/stacked pairs need their filename or container layout marker.

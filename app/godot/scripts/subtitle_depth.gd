@@ -6,6 +6,53 @@ const LIMITS := Vector2(0.1, 10.0)
 const DEFAULT_POSITION := 0.0
 const POSITION_LIMITS := Vector2(-60.0, 60.0)
 
+const FOLLOW_LIMITS := Vector2(-30.0, 30.0)
+const EYES := preload("res://scripts/stereo_view.gd").MODES
+const DEFAULT_POP_OUT := 30.0
+const POP_OUT_SPAN := Vector3(0, 60, 1)
+
+
+static func eye(value: Variant) -> int:
+	return int(value) if (value is int or value is float) and float(value) in [0.0, 1.0, 2.0] else 0
+
+
+static func eye_row(value: Variant) -> Dictionary:
+	var choices := []
+	for index in EYES.size():
+		choices.append({"value": index, "label": EYES[index]})
+	return {"key": "subtitle_eye", "value": eye(value), "compact": true, "choices": choices}
+
+
+static func pop_out(value: Variant) -> float:
+	if not (value is int or value is float) or not is_finite(float(value)):
+		return DEFAULT_POP_OUT
+	return clampf(float(value), POP_OUT_SPAN.x, POP_OUT_SPAN.y)
+
+
+static func pop_out_row(value: Variant) -> Dictionary:
+	return {
+		"key": "subtitle_pop_out",
+		"value": pop_out(value),
+		"slider": true,
+		"span": POP_OUT_SPAN,
+		"unit": "%",
+		"reset_value": DEFAULT_POP_OUT,
+		"hint": "With both eyes, 0% keeps subtitles on the screen. Increase to bring them closer."
+	}
+
+
+## Move every point the same fraction of the way to the midpoint between the eyes.
+## This preserves the apparent size and baseline, including on an off-centre screen.
+static func flat_plane(screen: Transform3D, viewer: Vector3, percent: float) -> Transform3D:
+	var factor := 1.0 - pop_out(percent) / 100.0
+	return Transform3D(
+		screen.basis.scaled(Vector3.ONE * factor), viewer.lerp(screen.origin, factor)
+	)
+
+
+static func visible_in_eye(mode: Variant, right: bool) -> bool:
+	return eye(mode) in [0, 2 if right else 1]
+
 
 static func position(value: float) -> float:
 	return (
@@ -24,6 +71,65 @@ static func anchor(value: float, vertical: bool = false) -> Basis:
 	return (
 		Basis(Vector3.UP, -elevation(value)) if vertical else Basis(Vector3.RIGHT, elevation(value))
 	)
+
+
+# Yaw then pitch keeps the text upright along the local meridian.
+static func center_anchor(center: Vector2) -> Basis:
+	return Basis(Vector3.UP, -elevation(center.x)) * Basis(Vector3.RIGHT, elevation(center.y))
+
+
+# (yaw right, pitch up) in radians, the whole way round.
+static func view_anchor(angles: Vector2) -> Basis:
+	return (
+		Basis(Vector3.UP, -angles.x)
+		* Basis(Vector3.RIGHT, clampf(angles.y, -deg_to_rad(80.0), deg_to_rad(80.0)))
+	)
+
+
+# Lines below the view centre, columns to its right.
+static func follow_default(vertical: bool) -> Vector2:
+	return Vector2(20, 0) if vertical else Vector2(0, -15)
+
+
+static func follow_offset(value: float, fallback: float = 0.0) -> float:
+	return clampf(value, FOLLOW_LIMITS.x, FOLLOW_LIMITS.y) if is_finite(value) else fallback
+
+
+static func restore_follow(settings: ConfigFile, vertical: bool) -> Vector2:
+	var offset := follow_default(vertical)
+	var prefix := "follow_vertical_" if vertical else "follow_horizontal_"
+	for axis in 2:
+		var value: Variant = settings.get_value(
+			"subtitles", prefix + ("x_degrees" if axis == 0 else "y_degrees"), offset[axis]
+		)
+		if value is float or value is int:
+			offset[axis] = follow_offset(float(value), offset[axis])
+	return offset
+
+
+static func save_follow(settings: ConfigFile, horizontal: Vector2, vertical: Vector2) -> void:
+	for entry in [["follow_horizontal_", horizontal], ["follow_vertical_", vertical]]:
+		settings.set_value("subtitles", entry[0] + "x_degrees", follow_offset(entry[1].x))
+		settings.set_value("subtitles", entry[0] + "y_degrees", follow_offset(entry[1].y))
+
+
+static func restore_center(settings: ConfigFile, vertical: bool) -> Vector2:
+	var legacy := restore_position(settings)
+	var center := Vector2(legacy, 0) if vertical else Vector2(0, legacy)
+	var prefix := "vertical_center_" if vertical else "horizontal_center_"
+	for axis in 2:
+		var value: Variant = settings.get_value(
+			"subtitles", prefix + ("x_degrees" if axis == 0 else "y_degrees"), center[axis]
+		)
+		if (value is float or value is int) and is_finite(float(value)):
+			center[axis] = position(float(value))
+	return center
+
+
+static func save_centers(settings: ConfigFile, horizontal: Vector2, vertical: Vector2) -> void:
+	for entry in [["horizontal_center_", horizontal], ["vertical_center_", vertical]]:
+		settings.set_value("subtitles", entry[0] + "x_degrees", position(entry[1].x))
+		settings.set_value("subtitles", entry[0] + "y_degrees", position(entry[1].y))
 
 
 static func direction_row(value: int) -> Dictionary:
@@ -47,7 +153,9 @@ static func restore_position(settings: ConfigFile) -> float:
 
 
 static func slider_row(key: String, value: float) -> Dictionary:
-	var is_position := key == "subtitle_position"
+	var is_position := (
+		key in ["subtitle_position", "subtitle_horizontal_position", "subtitle_vertical_position"]
+	)
 	return {
 		"key": key,
 		"value": position(value) if is_position else distance(value),

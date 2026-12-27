@@ -62,3 +62,27 @@ static func resolve(preference: Dictionary, tracks: Array) -> Variant:
 			candidates.append(id)
 	# Ambiguous or missing tracks must not silently select a different language.
 	return candidates[0] if candidates.size() == 1 else null
+
+
+## Explicit selections (including disabled and automatic) precede language policy.
+## Zero from a language search means no match, so let the player keep its default.
+static func startup(
+	kind: String,
+	tracks: Array,
+	order: Dictionary,
+	manual: Dictionary = {},
+	remembered: Dictionary = {}
+) -> Variant:
+	for preference in [manual, remembered]:
+		var selected: Variant = resolve(preference, tracks)
+		if selected != null:
+			return selected
+	const Languages := preload("res://scripts/track_language.gd")
+	var id := 0
+	if kind == "audio":
+		id = Languages.pick_audio(tracks, order.get("audio", []), Languages.track_code)
+	elif kind == "subtitle":
+		id = Languages.pick(
+			tracks, order.get("subtitle", []), Languages.track_code, order.get("script", "")
+		)
+	return id if id > 0 else null
