@@ -87,6 +87,7 @@ var xr_camera: XRCamera3D
 var fps_overlay: Label3D
 var stick_controls := StickControls.new()
 var library_menu: Node3D
+var globe_menu: Node3D
 var player_menu: Node3D
 var menu_compositor: Node3D
 const LIBRARY_DISTANCE_LIMITS := Vector2(0.8, 4.0)
@@ -396,6 +397,10 @@ func _ready() -> void:
 		float(settings.get_value("ui", "controls_opacity", 0.86)), 0, 1
 	)
 	player_menu.state_provider = _menu_state
+	settings_controller.restore_playback()
+	player_menu.toolbar.load_settings(settings)
+	player_menu.preview_provider = video.preview_at
+	player_menu.loop_requested.connect(_loop_requested)
 	player_menu.action_requested.connect(_on_menu_action)
 	# The compact browser and playback popups share one content area.
 	player_menu.popup_opened.connect(
@@ -414,6 +419,10 @@ func _ready() -> void:
 	_connect_session_controls(player_menu)
 	add_child(player_menu)
 	video_menu = player_menu
+	globe_menu = preload("res://scripts/vr_passthrough_menu.gd").new()
+	globe_menu.visible = false
+	globe_menu.exit_requested.connect(video.globe.request_exit)
+	add_child(globe_menu)
 	menu_compositor = preload("res://scripts/xr_menu_compositor.gd").new()
 	add_child(menu_compositor)
 	menu_compositor.configure(
@@ -537,6 +546,13 @@ var seek_step := 10
 
 
 func _process(delta: float) -> void:
+	if video and player_menu:
+		video.skip_range.editing = player_menu.visible and player_menu._quick_open == "playback"
+		if globe_menu:
+			globe_menu.visible = video.globe.active()
+			if globe_menu.visible:
+				globe_menu.follow_head(xr_camera.global_transform)
+		input_coordinator.poll_external()
 	if (
 		video
 		and Time.get_ticks_msec() >= _external_poll_ms
@@ -986,6 +1002,12 @@ func _on_menu_seek(position_ms: int) -> void:
 
 func _on_player_setting(key: String, value: Variant) -> void:
 	playback_coordinator._on_player_setting(key, value)
+
+
+func _loop_requested(operation: String, payload: Dictionary, scope: String) -> void:
+	var message: String = video.bookmark_loop.action(operation, payload, scope)
+	player_menu.bookmarks.notify(I18n.t(message))
+	player_menu.refresh()
 
 
 func _on_bookmark_request(operation: String, marker_id: String, scope: String) -> void:

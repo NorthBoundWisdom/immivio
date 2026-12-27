@@ -81,6 +81,9 @@ var head: Camera3D
 var layer: OpenXRCompositionLayerQuad
 var cylinder_layer: OpenXRCompositionLayerCylinder
 var scene_curved := false
+var _mono := false
+var _stereo_material: StandardMaterial3D
+var _mono_material: ShaderMaterial
 var curved_mesh: MeshInstance3D
 var _mesh_key := Vector3.ZERO
 const MediaSurface := preload("res://scripts/media_surface.gd")
@@ -312,9 +315,21 @@ func _process(_delta: float) -> void:
 		_bounds_due = 0
 		_clear_frames = 2 if not shown else 0
 	_update_view_curve()
+	var mono: bool = active_menu != null and active_menu.get("zero_parallax") == true
+	if mono != _mono:
+		_mono = mono
+		paint.invalidate()
+		_scene_capture.clear()
+		presented.clear()
+		_texture_id = 0
+		_surface = null
 	var target := _display_layer()
-	var use_native := target != null and target.is_natively_supported() and _bridge != null
-	var use_scene: bool = active_menu != null and active_menu.curve_radius > 0.0 and not use_native
+	var use_native := (
+		not _mono and target != null and target.is_natively_supported() and _bridge != null
+	)
+	var use_scene: bool = (
+		active_menu != null and (_mono or active_menu.curve_radius > 0.0) and not use_native
+	)
 	_set_native_capture(use_native)
 	if not viewport and (use_native or use_scene):
 		_create_capture()
@@ -500,11 +515,23 @@ func _apply_curved_mesh(pose: Transform3D, rect: Rect2, radius: float) -> void:
 		material.albedo_texture = viewport.get_texture()
 		material.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR
 		material.cull_mode = BaseMaterial3D.CULL_DISABLED
-		curved_mesh.material_override = material
+		_stereo_material = material
+	if _mono and not _mono_material:
+		_mono_material = ShaderMaterial.new()
+		_mono_material.shader = preload("res://shaders/flat_caption.gdshader")
+		_mono_material.set_shader_parameter("caption_texture", viewport.get_texture())
+		_mono_material.set_shader_parameter("zero_parallax", true)
+		_mono_material.render_priority = 10
+	curved_mesh.material_override = _mono_material if _mono else _stereo_material
 	var key := Vector3(rect.size.x, rect.size.y, radius)
 	if key != _mesh_key:
 		_mesh_key = key
-		curved_mesh.mesh = MediaSurface._cylinder(rect.size, radius, 64)
+		if radius > 0:
+			curved_mesh.mesh = MediaSurface._cylinder(rect.size, radius, 64)
+		else:
+			var quad := QuadMesh.new()
+			quad.size = rect.size
+			curved_mesh.mesh = quad
 	curved_mesh.global_transform = (
 		pose * Transform3D(Basis.IDENTITY, Vector3(rect.get_center().x, rect.get_center().y, 0))
 	)
@@ -886,6 +913,12 @@ static func project_curved_ray(
 func map_ray(menu: Node3D, origin: Vector3, direction: Vector3) -> Dictionary:
 	if not captures_menu(menu) or not is_instance_valid(active_menu):
 		return {}
+	if scene_curved and active_menu.curve_radius <= 0:
+		var centre := surface_rect.get_center()
+		var plane := (
+			capture_pose(active_menu) * Transform3D(Basis.IDENTITY, Vector3(centre.x, centre.y, 0))
+		)
+		return project_ray(plane, surface_rect.size, origin, direction)
 	if scene_curved:
 		return project_curved_ray(
 			capture_pose(active_menu), surface_rect, active_menu.curve_radius, origin, direction

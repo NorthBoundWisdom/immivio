@@ -51,7 +51,13 @@ var view_pitch := 0.0
 var view_zoom := 0.0
 var view_horizontal := 0.0
 var view_vertical := 0.0
-const ZOOM_LIMITS := Vector2(-0.5, 0.6)
+const ZOOM_LIMITS := preload("res://scripts/immersive_adjustments.gd").ZOOM_LIMITS
+const Aspect := preload("res://scripts/video_aspect.gd")
+var space_lock := preload("res://scripts/space_lock.gd").new()
+var mirror_axes := Vector2i.ZERO
+var black_bars := preload("res://scripts/video_black_bars.gd").new()
+var video_aspect_preset := "original"
+var video_aspect_factor := 1.0
 var _view_basis := Basis.IDENTITY  # World orientation captured once, independent of later head turns.
 var _applied_geometry := Geometry.Geometry.FLAT
 
@@ -79,6 +85,7 @@ func _pixel_aspect() -> float:
 
 func _apply_geometry() -> void:
 	if geometry != _applied_geometry:
+		space_lock.release()
 		_applied_geometry = geometry
 		if geometry != Geometry.Geometry.FLAT:
 			reset_view()
@@ -94,6 +101,10 @@ func _apply_geometry() -> void:
 		# Half layouts restore the packed axis explicitly; container PAR may already describe
 		# that same stretch, so applying both would double it.
 		aspect *= (0.5 if top_bottom else 2.0) if stereo_sbs and stereo_half else _pixel_aspect()
+		var crop := black_bars.rect(black_bars.margins())
+		aspect = Aspect.display_ratio(
+			aspect * crop.size.x / crop.size.y, video_aspect_preset, video_aspect_factor
+		)
 		if aspect > 0:
 			var previous_height := _flat.size.y
 			_screen_base = _screen_dimensions(aspect)
@@ -127,6 +138,14 @@ func _apply_geometry() -> void:
 	material.set_shader_parameter("stereo_half", stereo_sbs and stereo_half)
 	material.set_shader_parameter("fisheye_fov", float(fisheye_fov))
 	material.set_shader_parameter("swap_eyes", swap_eyes)
+	var seat := (
+		panel.to_local(view_camera.global_position)
+		if geometry != 0 and view_camera
+		else Vector3.ZERO
+	)
+	Geometry.apply_view(
+		material, mirror_axes, black_bars.margins() if geometry == 0 else Vector4.ZERO, seat
+	)
 
 
 ## Preserve world position while removing pitch/roll from a placement frame.
@@ -163,6 +182,13 @@ func _screen_dimensions(aspect: float) -> Vector2:
 ## Immersive projections are centred on the eyes every frame. Runs on every presented video frame
 ## too, so it must never put the sphere anywhere else (that alternated with _process and shook the view).
 func _center_on_view() -> void:
+	if space_lock.enabled and geometry != 0:
+		panel.global_transform = space_lock.transform(panel.global_transform, SPHERE_RADIUS)
+		if view_camera:
+			material.set_shader_parameter(
+				"viewer_seat", panel.to_local(view_camera.global_position)
+			)
+		return
 	panel.global_basis = (
 		_view_basis
 		* Basis(Vector3.UP, view_yaw)
@@ -176,10 +202,15 @@ func _center_on_view() -> void:
 	panel.global_position += (
 		panel.global_basis * Vector3(view_horizontal, view_vertical, -view_zoom) * SPHERE_RADIUS
 	)
+	material.set_shader_parameter(
+		"viewer_seat", Vector3(-view_horizontal, -view_vertical, view_zoom) * SPHERE_RADIUS
+	)
 
 
 ## Drag: the picture follows the controller (radians; positive yaw turns it left, pitch up).
 func turn_view(yaw: float, pitch: float) -> void:
+	if space_lock.enabled:
+		return
 	view_yaw = wrapf(view_yaw + yaw, -PI, PI)
 	view_pitch = clampf(view_pitch + pitch, -1.4, 1.4)
 	if geometry != Geometry.Geometry.FLAT:
@@ -188,6 +219,8 @@ func turn_view(yaw: float, pitch: float) -> void:
 
 ## Positive moves the sphere forward, away from the eyes.
 func zoom_view(amount: float) -> void:
+	if space_lock.enabled:
+		return
 	view_zoom = clampf(view_zoom + amount, ZOOM_LIMITS.x, ZOOM_LIMITS.y)
 	if geometry != Geometry.Geometry.FLAT:
 		_center_on_view()
@@ -427,7 +460,18 @@ func reset_view() -> void:
 	else:
 		_view_basis = Basis.IDENTITY
 	if geometry != Geometry.Geometry.FLAT:
+		lock_space(space_lock.enabled)
+
+
+func lock_space(enabled: bool) -> void:
+	space_lock.release()
+	if geometry != 0:
 		_center_on_view()
+		if enabled:
+			var pose := panel.global_transform
+			pose.origin = view_camera.global_position if view_camera else pose.origin
+			space_lock.lock(pose, space_lock.radius)
+			_center_on_view()
 
 
 func test_apply_geometry() -> void:

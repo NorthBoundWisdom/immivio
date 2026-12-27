@@ -137,12 +137,13 @@ const Quality := preload("res://scripts/display_quality.gd")
 const ChoiceFields := preload("res://scripts/choice_fields.gd")
 var choices := ChoiceFields.new(self, above_card)
 ## Settings pages in tab order; each page lists titled groups of related controls.
-const SETTING_TABS := ["General", "Display", "Playback", "Appearance", "About"]
+const SETTING_TABS := ["General", "Display", "Playback", "Appearance", "About", "Controls"]
 const GENERAL_TAB := 0  # language, hands, library data
 const DISPLAY_TAB := 1  # picture quality, window placement
 const PLAYBACK_TAB := 2  # video output, VR subtitles
 const APPEARANCE_TAB := 3  # background, interface overlays
 const ABOUT_TAB := 4
+const CONTROLS_TAB := 5
 const ABOUT_HOME := 36
 var _about_page := 0  # app, credits
 ## VR subtitle distances (metres); the text keeps its angular size at any distance.
@@ -1035,6 +1036,121 @@ func _settings_rows() -> Array[Dictionary]:
 			out.append(_switch_row("HDR to SDR", "hdr_to_sdr", settings.get("hdr_to_sdr", false)))
 			out.append(_group("VR subtitles"))
 			out.append_array(_subtitle_rows(settings))
+			var languages := preload("res://scripts/track_language.gd")
+			var prefs: Dictionary = settings.get("languages", {})
+			out.append(_group("Languages"))
+			for pair in [
+				[languages.AUDIO, "Preferred audio"],
+				[languages.AUDIO_SECOND, "Second audio language"],
+				[languages.SUBTITLE, "Preferred subtitles"],
+				[languages.SUBTITLE_SECOND, "Second subtitle language"]
+			]:
+				out.append(
+					_choice_row(
+						pair[1], pair[0], prefs.get(pair[0], ""), languages.choices(pair[0])
+					)
+				)
+			out.append(_group("Auto detect"))
+			for pair in [
+				["match_filename", "Filename"],
+				["match_frames", "Picture"],
+				["match_ratio", "Aspect ratio"]
+			]:
+				out.append(
+					_switch_row(pair[1], pair[0], settings.get(pair[0], pair[0] != "match_ratio"))
+				)
+			out.append(_group("Playback"))
+			var depth := preload("res://scripts/playback_menu_depth.gd")
+			out.append(
+				_choice_row(
+					depth.TITLE, depth.KEY, settings.get(depth.KEY, "default"), depth.choices()
+				)
+			)
+			out.append(
+				_choice_row(
+					"Network cache",
+					"network_cache_mib",
+					settings.get("network_cache_mib", 256),
+					[64, 128, 256, 512, 1024].map(
+						func(n): return {"label": str(n) + " MiB", "value": n}
+					)
+				)
+			)
+		CONTROLS_TAB:
+			var hands := [
+				{"value": "left_hand", "label": "Left hand"},
+				{"value": "right_hand", "label": "Right hand"}
+			]
+			out.append(_group("Controls"))
+			out.append(
+				_choice_row(
+					"Hold to speed up",
+					"hold_speed",
+					settings.get("hold_speed", 2.0),
+					[1.5, 2.0, 3.0].map(func(n): return {"label": str(n) + "×", "value": n}),
+					true
+				)
+			)
+			out.append(
+				_choice_row(
+					"Alignment hand",
+					"alignment_hand",
+					settings.get("alignment_hand", "right_hand"),
+					hands
+				)
+			)
+			out.append(
+				_choice_row(
+					"Grip",
+					"alignment_axis",
+					settings.get("alignment_axis", "stereo_horizontal"),
+					[
+						{"value": "stereo_horizontal", "label": "Horizontal alignment"},
+						{"value": "stereo_size", "label": "Stereo size"}
+					]
+				)
+			)
+			out.append(
+				_choice_row(
+					"Video",
+					"context",
+					settings.get("context", "video_flat"),
+					[
+						{"value": "video_flat", "label": "Flat video"},
+						{"value": "video_immersive", "label": "Immersive video"}
+					]
+				)
+			)
+			out.append(
+				_choice_row(
+					"Button", "binding_hand", settings.get("binding_hand", "right_hand"), hands
+				)
+			)
+			out.append(_switch_row("Grip + Trigger", "chord", settings.get("chord", false)))
+			for row in settings.get("control_rows", []):
+				out.append(_choice_row(row.label, row.key, row.value, row.choices))
+			out.append(_group("Keyboard, mouse & gamepad"))
+			for row in settings.get("external_rows", []):
+				if row.hand != settings.get("binding_hand", "right_hand"):
+					continue
+				var title: String = (
+					I18n.t("Press a key")
+					if row.key == settings.get("capture_slot", "")
+					else row.value
+				)
+				out.append(
+					_choice_row(
+						row.label,
+						"external/" + row.key,
+						"",
+						[
+							{"label": title, "value": ""},
+							{"label": "Assign", "value": "capture"},
+							{"label": "Clear", "value": "clear"}
+						]
+					)
+				)
+			out.append(_switch_row("Reset controls", "reset_controls", false))
 		APPEARANCE_TAB:
 			out.append(_group("Background"))
 			var selected := str(settings.get("background", AppBackground.DEFAULT_CHOICE))

@@ -9,6 +9,22 @@ const I18n := preload("res://scripts/i18n.gd")
 const Background := preload("res://scripts/app_background.gd")
 const PlatformMethods := preload("res://scripts/platform_methods.gd")
 
+const Languages := preload("res://scripts/track_language.gd")
+const Speed := preload("res://scripts/speed_hold.gd")
+const Depth := preload("res://scripts/playback_menu_depth.gd")
+const STYLE_FIELDS := [
+	"subtitle_style",
+	"subtitle_tint",
+	"subtitle_eye",
+	"subtitle_backdrop",
+	"subtitle_pop_out",
+	"subtitle_line"
+]
+var screen_lock := preload("res://scripts/screen_edit_lock.gd").new()
+var space_guard := preload("res://scripts/space_lock_menu.gd").new()
+var context := "video_flat"
+var binding_hand := "right_hand"
+var chord := false
 var settings := ConfigFile.new()
 var settings_path := "user://player_settings.cfg"
 
@@ -28,6 +44,38 @@ func load_preferences() -> void:
 		settings.save(settings_path)
 
 
+func restore_playback() -> void:
+	var host := _host_ref.get_ref() as Node3D
+	var video: Node3D = host.video
+	screen_lock = host.screen_layout.edit_lock
+	screen_lock.settings = settings
+	host.input_coordinator.controls.load_settings(settings)
+	host.input_coordinator.immersive.alignment_hand = (
+		host.input_coordinator.controls.bindings.alignment_hand()
+	)
+	host.input_coordinator.immersive.stereo_axis = settings.get_value(
+		"controls", "alignment_axis", "stereo_horizontal"
+	)
+	video.window.restore(settings)
+	video.network_cache_mib = clampi(
+		settings.get_value("video", "network_cache_mib", 256), 64, 1024
+	)
+	video.space_lock.radius = settings.get_value("video", "lock_distance", 1.0)
+	for key in STYLE_FIELDS:
+		video.set(key, settings.get_value("subtitles", key, video.get(key)))
+	_restore_detection(video)
+	video.language_order = Languages.resolve(
+		Languages.preferences(settings), I18n.choice, OS.get_locale()
+	)
+
+
+func _restore_detection(video: Node3D) -> void:
+	for key in ["match_filename", "match_frames", "match_ratio"]:
+		video._stereo_detection.set(
+			key, settings.get_value("video", key, key != "match_ratio") == true
+		)
+
+
 func _restore_seek_settings() -> void:
 	var host := _host_ref.get_ref() as Node3D
 	if not is_instance_valid(host):
@@ -42,6 +90,31 @@ func _library_settings() -> Dictionary:
 		return {}
 	var refresh_rates: Array = host.display.available_refresh_rates()
 	return {
+		"languages": Languages.preferences(settings),
+		"network_cache_mib": host.video.network_cache_mib,
+		"match_filename": host.video._stereo_detection.match_filename,
+		"match_frames": host.video._stereo_detection.match_frames,
+		"match_ratio": host.video._stereo_detection.match_ratio,
+		"playback_menu_depth": Depth.load_mode(settings),
+		"hold_speed": Speed.load_rate(settings),
+		"context": context,
+		"binding_hand": binding_hand,
+		"chord": chord,
+		"alignment_hand": host.input_coordinator.immersive.alignment_hand,
+		"alignment_axis": host.input_coordinator.immersive.stereo_axis,
+		"control_rows":
+		(
+			host.input_coordinator.controls.rows(context, binding_hand, chord)
+			if host.library_menu and host.library_menu.tab == host.library_menu.CONTROLS_TAB
+			else []
+		),
+		"external_rows":
+		(
+			host.input_coordinator.controls.external_rows()
+			if host.library_menu and host.library_menu.tab == host.library_menu.CONTROLS_TAB
+			else []
+		),
+		"capture_slot": host.input_coordinator.capture_slot,
 		"seek_step": host.seek_step,
 		"hdr_to_sdr": host.video.hdr_to_sdr,
 		"subtitle_transparency": host.video.subtitle_transparency,
@@ -91,6 +164,94 @@ func _library_settings() -> Dictionary:
 func _on_setting_changed(key: String, value: Variant) -> void:
 	var host := _host_ref.get_ref() as Node3D
 	if not is_instance_valid(host):
+		return
+	var controls: RefCounted = host.input_coordinator.controls
+	if (
+		key.begins_with("binding/")
+		or key.begins_with("external/")
+		or (
+			key
+			in [
+				"context",
+				"binding_hand",
+				"chord",
+				"alignment_hand",
+				"alignment_axis",
+				"reset_controls"
+			]
+		)
+	):
+		if key.begins_with("binding/"):
+			var binding := {
+				"hand": binding_hand,
+				"input": key.get_slice("/", 2),
+				"modifiers": controls.bindings.MODIFIERS if chord else []
+			}
+			if not controls.choose(context, binding, str(value), true).get("ok", false):
+				host.library_menu.status = "Unsupported binding"
+		elif key.begins_with("external/"):
+			var slot := key.trim_prefix("external/")
+			host.input_coordinator.capture_slot = slot if value == "capture" else ""
+			if value == "clear":
+				controls.external.clear(slot)
+		elif key == "alignment_hand":
+			controls.bindings.set_swapped("video_immersive/grip", value == "left_hand")
+			host.input_coordinator.immersive.alignment_hand = controls.bindings.alignment_hand()
+		elif key == "alignment_axis":
+			host.input_coordinator.immersive.stereo_axis = value
+			settings.set_value("controls", key, value)
+		elif key == "reset_controls":
+			controls.reset()
+			host.input_coordinator.immersive.alignment_hand = controls.bindings.alignment_hand()
+			host.input_coordinator.immersive.stereo_axis = "stereo_horizontal"
+			settings.set_value("controls", "alignment_axis", "stereo_horizontal")
+			host.input_coordinator.capture_slot = ""
+		else:
+			set(key, value)
+		controls.save(settings)
+		settings.save(settings_path)
+		host.library_menu.refresh()
+		return
+	if (
+		key
+		in [
+			"match_filename",
+			"match_frames",
+			"match_ratio",
+			"network_cache_mib",
+			"hold_speed",
+			"playback_menu_depth",
+			Languages.AUDIO,
+			Languages.AUDIO_SECOND,
+			Languages.SUBTITLE,
+			Languages.SUBTITLE_SECOND
+		]
+	):
+		if (
+			key
+			in [
+				Languages.AUDIO,
+				Languages.AUDIO_SECOND,
+				Languages.SUBTITLE,
+				Languages.SUBTITLE_SECOND
+			]
+		):
+			Languages.store(settings, key, value)
+			host.video.language_order = Languages.resolve(
+				Languages.preferences(settings), I18n.choice, OS.get_locale()
+			)
+		elif key == "playback_menu_depth":
+			settings.set_value("ui", key, value)
+			if host.player_menu.visible:
+				host.presentation_coordinator._place_menu(host.player_menu)
+		else:
+			settings.set_value("video", key, value)
+			_restore_detection(host.video)
+			if key == "network_cache_mib":
+				host.video.network_cache_mib = int(value)
+				host.video.apply_network_cache()
+		settings.save(settings_path)
+		host.library_menu.refresh()
 		return
 	match key:
 		"seek_step":
@@ -146,6 +307,7 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 			):
 				return
 			host.pinch_hand = value
+			controls.bindings.pinch_hand = value
 			for hand in host.hand_pointers:
 				host.hand_pointers[hand].update({}, 0)
 				host.input_coordinator._cancel_pointer(hand)
@@ -261,6 +423,9 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 			host.settings.set_value("ui", "language", str(value))
 			host.settings.save(host.settings_path)
 			I18n.use(str(value))
+			host.video.language_order = Languages.resolve(
+				Languages.preferences(settings), I18n.choice, OS.get_locale()
+			)
 			if PlatformMethods.supports(host.platform_plugin, "set_ui_language"):
 				host.platform_plugin.set_ui_language(I18n.choice)
 			for menu in [host.library_menu, host.player_menu]:
@@ -312,15 +477,36 @@ func _on_playback_adjustment(key: String, value: Variant) -> void:
 		if host.video_menu.visible:
 			host.video_menu.refresh()
 		return
+	if blocked(key):
+		return
+	if (
+		(
+			key
+			in [
+				"gain_step",
+				"quiet_boost",
+				"view_zoom",
+				"subtitle_pop_out",
+				"skip_intro",
+				"skip_outro",
+				"lock_distance",
+				"video_aspect_factor"
+			]
+		)
+		or key.begins_with("crop_")
+		or key.begins_with("chroma_")
+	):
+		playback_option(key, value, false)
+		return
 	if host.screen_layout.adjust(key, value):
 		return
-	if key in ["subtitle_delay_ms", "audio_delay_ms"]:
+	if key in ["subtitle_delay_ms", "secondary_delay_ms", "audio_delay_ms"]:
 		host.video.set_sync_delay(key, float(value))
 		return
 	if key == "stereo_focus":
 		host.video.set_stereo_focus(key, value, false)
 		return
-	if key in ["stereo_horizontal", "stereo_vertical"]:
+	if key in ["stereo_horizontal", "stereo_vertical", "stereo_size"]:
 		host.video.set_stereo_alignment(key, float(value))
 		return
 	elif key == "stereo_reset":
@@ -365,6 +551,8 @@ func _on_playback_adjustment(key: String, value: Variant) -> void:
 		)
 	elif key == "subtitle_palette":
 		host.video.subtitle_palette = host.video.CaptionPalette.index(value)
+		host.video.subtitle_style = ""
+		settings.set_value("subtitles", "subtitle_style", "")
 	elif key == "subtitle_size":
 		if not is_finite(float(value)):
 			return
@@ -419,3 +607,65 @@ func _save_playback_adjustments() -> void:
 	host.settings.set_value("subtitles", "elevation_degrees", host.video.subtitle_position)
 	host.settings.set_value("subtitles", "direction", host.video.subtitle_direction)
 	host.settings.save(host.settings_path)
+
+
+func blocked(key: String) -> bool:
+	var host := _host_ref.get_ref() as Node3D
+	var edit_key := (
+		"video_trim"
+		if key.begins_with("crop_")
+		else ("screen_rotation" if key == "flat_quarter_turn" else key)
+	)
+	return (
+		screen_lock.guard(edit_key, "", host.video.geometry)
+		or space_guard.blocked(host.video.view_mode(), key)
+	)
+
+
+func playback_option(key: String, value: Variant, commit := true) -> bool:
+	var host := _host_ref.get_ref() as Node3D
+	var video: Node3D = host.video
+	if blocked(key):
+		return true
+	if key in STYLE_FIELDS:
+		video.set(key, value)
+		if key == "subtitle_tint":
+			video._release_bitmap()
+		if commit:
+			settings.set_value("subtitles", key, value)
+	elif key == "toolbar":
+		host.player_menu.toolbar.restore(value)
+		host.player_menu.toolbar.save(settings)
+	elif key == "edit_locked":
+		screen_lock.set_locked(value)
+	elif key == "viewing_lock":
+		host.input_coordinator.hand_lock.sync_context(video.media.session_id, true)
+		host.input_coordinator.hand_lock.set_locked(value)
+	elif key in ["skip_range", "skip_intro", "skip_outro"]:
+		if key == "skip_range":
+			video.skip_range.set_enabled(value)
+		else:
+			video.skip_range.set_length(key, value)
+		if commit:
+			video.skip_range.commit()
+	elif key == "gain_step" or key == "quiet_boost":
+		video.set_file_audio(
+			int(value) if key == "gain_step" else video.gain_step,
+			bool(value) if key == "quiet_boost" else video.quiet_boost,
+			commit
+		)
+	elif key == "view_zoom":
+		video.set_immersive_adjustment(key, value)
+		if commit:
+			video.commit_immersive_adjustments()
+	elif video.change_view(key, value, commit):
+		if key == "lock_distance" and commit:
+			settings.set_value("video", key, video.space_lock.radius)
+		else:
+			return true
+	else:
+		return false
+	if commit:
+		settings.save(settings_path)
+		video.changed.emit()
+	return true

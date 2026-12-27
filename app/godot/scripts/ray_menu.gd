@@ -413,6 +413,13 @@ func update_pointer(hand: String, origin: Vector3, direction: Vector3, tracked: 
 			)
 		if not hit.is_empty():
 			pointer.dot.position = hit.point + Vector3(0, 0, 0.008)
+			if hand == GAZE_POINTER:
+				var dot_style := preload("res://scripts/head_dot.gd")
+				pointer.dot.scale = Vector3.ONE * dot_style.SCALE
+				pointer.dot.material_override.albedo_color = dot_style.color()
+				pointer.dot.visible = dot_style.shown(hand)
+				_update_highlights()
+				return
 			pointer.dot.scale = Vector3.ONE * (1.25 if actionable else 1.0)
 			pointer.dot.material_override.albedo_color = (
 				pointer.color.lerp(Color.WHITE, 0.7) if actionable else pointer.color

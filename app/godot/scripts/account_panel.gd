@@ -96,6 +96,8 @@ func start(
 	session = menu.platform.account_open(type, provider, id, JSON.stringify(defaults))
 	view = "discover" if type == "discover" else "form"
 	fields.assign(["name", "base", "username", "password"])
+	if type == "server" and provider in ["emby", "jellyfin", "fnos"]:
+		fields.append("client_name")
 	if type == "server" and provider == "stash":
 		fields.erase("username")
 	if type == "server" and provider == "plex":
@@ -322,7 +324,9 @@ func action(target: int) -> bool:
 func input(action_name: String, text: String) -> void:
 	if data.get("busy", false):
 		return
-	menu.platform.account_input(session, field, action_name, text)
+	menu.platform.account_input(
+		session, "client" if field == "client_name" else field, action_name, text
+	)
 	poll()
 
 
@@ -441,7 +445,11 @@ func _editing_id() -> bool:
 
 func draw_fields(enabled: bool) -> void:
 	var names := {
-		"name": "Name", "base": "Server address", "username": "Username", "password": "Password"
+		"client_name": "Client name",
+		"name": "Name",
+		"base": "Server address",
+		"username": "Username",
+		"password": "Password"
 	}
 	if provider == "stash":
 		names.password = "API Key"
@@ -449,12 +457,12 @@ func draw_fields(enabled: bool) -> void:
 		names.base = "Server address (optional)"
 	for i in fields.size():
 		var key: String = fields[i]
-		var value := str(data.get("fields", {}).get(key, ""))
+		var value := str(data.get("fields", {}).get("client" if key == "client_name" else key, ""))
 		if key == "password":
 			value = "•".repeat(mini(int(data.get(key + "_length", 0)), 32))
 			if key == "password" and value.is_empty() and data.get("has_password", false):
 				value = I18n.t("Keep saved login")
-		var y := 0.30 - i * 0.087
+		var y := (0.338 - i * 0.079) if fields.size() > 4 else 0.30 - i * 0.087
 		menu._button(FIELD + i, "", Vector2(0.17, y), Vector2(1.2, 0.077), enabled)
 		if key == field:
 			menu._buttons.back().base_color = menu.SELECTED

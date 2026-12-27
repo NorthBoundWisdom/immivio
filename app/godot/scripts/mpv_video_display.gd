@@ -16,6 +16,45 @@ const Log := preload("res://scripts/diagnostic_log.gd")
 const SubtitleState := preload("res://scripts/mpv_subtitle_state.gd")
 const ModeMemory := preload("res://scripts/file_mode_memory.gd")
 const StereoView := preload("res://scripts/stereo_view.gd")
+const Alignment := preload("res://scripts/vr180_alignment.gd")
+const Bars := preload("res://scripts/video_black_bars.gd")
+const Languages := preload("res://scripts/track_language.gd")
+const Timing := preload("res://scripts/file_subtitle_timing.gd")
+const Style := preload("res://scripts/subtitle_style.gd")
+const Points := preload("res://scripts/timeline_points.gd")
+var alignment := Alignment.new()
+var stereo_size := 0
+var chroma := preload("res://scripts/video_chroma_key.gd").new()
+var chroma_memory := preload("res://scripts/file_chroma_key_memory.gd").new()
+var window := preload("res://scripts/passthrough_window.gd").new()
+var globe := preload("res://scripts/vr_passthrough_view.gd").new()
+var skip_range := preload("res://scripts/skip_range.gd").new(self)
+var bookmark_loop := preload("res://scripts/bookmark_loop.gd").new(self)
+var frame_step := preload("res://scripts/frame_step.gd").new(self)
+var speed_hold := preload("res://scripts/speed_hold.gd").new()
+var whisper := preload("res://scripts/file_whisper_memory.gd").new()
+var subtitle_timing := Timing.new()
+var audio_timing := preload("res://scripts/file_audio_timing.gd").new()
+var gain_step := 0
+var quiet_boost := false
+var secondary_delay_ms := 0
+var language_order := {}
+var _language_applied := {}
+var _timing_keys := {}
+var _timing_edits := {}
+var sync_rejected := false
+var chapters := []
+var point_source := preload("res://scripts/timeline_point_source.gd").new()
+var pictures := preload("res://scripts/timeline_point_pictures.gd").new()
+var network_cache_mib := 256
+var sound_warning := false
+var _probe_session := 0
+var subtitle_style := ""
+var subtitle_backdrop := false
+var subtitle_line := 0
+var subtitle_eye := 0
+var subtitle_pop_out := 0.0
+var subtitle_tint := "original"
 var viewing_eye := 0  # 0 binocular; 1/2 duplicate the logical left/right view after eye swap.
 var stereo_horizontal := 0.0
 var stereo_vertical := 0.0
@@ -33,6 +72,7 @@ const Naming := preload("res://scripts/media_naming.gd")
 const StereoDetection := preload("res://scripts/stereo_detection.gd")
 var _auto_stereo := true
 var _stereo_detection := StereoDetection.new()
+var _recheck := false
 var _stereo_detection_busy := false
 var _stereo_capture_busy := false
 var _stereo_thread: Thread
@@ -219,6 +259,11 @@ func _init(enable_diagnostics: bool = true) -> void:
 
 func _ready() -> void:
 	mode_memory.load_saved()
+	for bank in [chroma_memory, whisper, subtitle_timing, audio_timing]:
+		bank.directory = mode_memory.directory
+		bank.load_saved()
+	skip_range.advance_requested.connect(changed.emit)
+	point_source.loaded.connect(_chapters_loaded)
 	recent_files.load_saved()
 	initialize_surface(load("res://shaders/video_pair.gdshader"))
 	color_grade.apply(material)
@@ -258,6 +303,7 @@ func _ready() -> void:
 		if diagnostics:
 			diagnostics.connect_platform(platform)
 		platform.connect("mpv_frozen_pair", _on_frozen_pair)
+	connect_playback_signals()
 	_apply_geometry()
 
 
@@ -348,6 +394,174 @@ func _maybe_capture_thumbnail() -> void:
 		thumbnail_ready.emit(uri)
 	if diagnostics:
 		diagnostics.write_report()
+
+
+func connect_playback_signals() -> void:
+	if not platform:
+		return
+	for binding in [["mpv_state", _on_state], ["sound_output_probed", _sound_probed]]:
+		if platform.has_signal(binding[0]) and not platform.is_connected(binding[0], binding[1]):
+			platform.connect(binding[0], binding[1])
+
+
+func _chapters_loaded(uri: String, markers: Array) -> void:
+	if local_uri == uri:
+		chapters = Points.from_metadata({"markers": markers})
+		changed.emit()
+
+
+func _sound_probed(id: int, payload: String) -> void:
+	if local_uri.is_empty() or (id != media.session_id and id != _probe_session):
+		return
+	_probe_session = 0
+	var info: Variant = JSON.parse_string(payload)
+	if info is Dictionary:
+		sound_warning = (
+			info.has("error")
+			or (
+				info.has("frames_1200ms")
+				and int(info.frames_1200ms) <= int(info.get("frames_400ms", 0))
+			)
+		)
+		changed.emit()
+
+
+func continue_silently() -> void:
+	if not sound_warning or not PlatformMethods.supports(platform, "set_mpv_silent_output"):
+		return
+	sound_warning = false
+	_silent_output = true
+	_fallback_from_surface(
+		local_uri, media.session_id, control.display_position_ms(), _software_output, true
+	)
+
+
+func preview_at(ms: int) -> Texture2D:
+	var state := view_mode()
+	state.merge(
+		{
+			"stereo": stereo_sbs,
+			"top_bottom": top_bottom,
+			"stereo_half": stereo_half,
+			"mirror_axes": mirror_axes
+		}
+	)
+	return pictures.at(local_uri, ms, chapters, pictures.eye(state))
+
+
+func playback_options() -> Dictionary:
+	var result := view_options()
+	var margins := black_bars.margins()
+	result.merge(
+		{
+			"chapters": chapters,
+			"skip_range": skip_range.enabled,
+			"skip_intro": skip_range.intro_ms / 1000.0,
+			"skip_outro": skip_range.outro_ms / 1000.0,
+			"skip_label": skip_range.SCOPES[skip_range.scope()],
+			"skip_notice": skip_range.caption(Time.get_ticks_msec()),
+			"intro_here": skip_range.here("skip_intro"),
+			"outro_here": skip_range.here("skip_outro"),
+			"skip_marks":
+			(
+				[
+					{"position_ms": skip_range.start_ms(), "skip": true},
+					{"position_ms": skip_range.end_ms(), "skip": true}
+				]
+				if skip_range.active()
+				else []
+			),
+			"gain_step": gain_step,
+			"quiet_boost": quiet_boost,
+			"sync_rejected": sync_rejected,
+			"sound_warning": sound_warning,
+			"audio_track": audio_track_id,
+			"space_lock": space_lock.enabled,
+			"lock_distance": space_lock.radius,
+			"view_zoom": view_zoom,
+			"mirror_axes": mirror_axes,
+			"crop_mode": black_bars.mode(),
+			"crop_left": margins.x,
+			"crop_top": margins.y,
+			"crop_right": margins.z,
+			"crop_bottom": margins.w,
+			"window": window.on(),
+			"chroma": chroma.wanted(),
+			"chroma_preset": chroma.preset,
+			"chroma_similarity": chroma.similarity,
+			"chroma_smoothness": chroma.smoothness,
+			"chroma_despill": chroma.despill
+		}
+	)
+	for key in [
+		"subtitle_style",
+		"subtitle_tint",
+		"subtitle_eye",
+		"subtitle_line",
+		"subtitle_pop_out",
+		"subtitle_backdrop"
+	]:
+		result[key] = get(key)
+	result.merge(bookmark_loop.snapshot())
+	return result
+
+
+func add_bookmark() -> bool:
+	if not bookmark_seekable():
+		return false
+	var marker := bookmark_store.add(
+		local_uri,
+		str(_bookmark_metadata.get("basename", "")),
+		_bookmark_metadata.get("size", -1),
+		control.display_position_ms()
+	)
+	_bookmark_resolve()
+	changed.emit()
+	return not marker.is_empty()
+
+
+func network_stats() -> Dictionary:
+	if media.session_id > 0 and PlatformMethods.supports(platform, "mpv_network_stats"):
+		var data: Variant = JSON.parse_string(platform.mpv_network_stats(media.session_id))
+		if data is Dictionary:
+			return data
+	return {}
+
+
+func apply_network_cache() -> void:
+	if PlatformMethods.supports(platform, "set_mpv_network_cache_mib"):
+		platform.set_mpv_network_cache_mib(network_cache_mib)
+
+
+func step_frame(direction: int) -> bool:
+	if (
+		requested_play
+		or direction == 0
+		or not frame_step.seekable()
+		or (_waiting_first and not frame_step.seeking())
+	):
+		return false
+	if (
+		not frame_step.seeking()
+		and PlatformMethods.supports(platform, "frame_step_mpv_video")
+		and platform.frame_step_mpv_video(media.session_id, direction > 0)
+	):
+		return true
+	return frame_step.step(direction)
+
+
+func set_file_audio(step: int, boost: bool, persist := true) -> bool:
+	if (
+		not media.accepts(media.session_id)
+		or not PlatformMethods.supports(platform, "set_mpv_file_audio")
+	):
+		return false
+	step = clampi(step, -100, 100)
+	if not platform.set_mpv_file_audio(media.session_id, step, boost):
+		return false
+	gain_step = step
+	quiet_boost = boost
+	return not persist or not history_enabled or whisper.store_mix(local_uri, boost, step)
 
 
 func pick_file() -> void:
@@ -567,6 +781,9 @@ func open_local(
 	_software_output = software
 	if _next_layout_override.is_empty():
 		_stall_watch.forget()
+		sound_warning = false
+		_probe_session = 0
+		globe_pending = false
 		_silent_output = false
 		_rescue_attempted = false
 	_audio_recovery = AudioRecovery.new()
@@ -587,10 +804,29 @@ func open_local(
 	packed_alpha = packed_file
 	packed_alpha_forced = false
 	_layout_pending = null
-	mode_memory.register_usb_identity(uri, str(metadata.get("usb_identity", "")))
+	if not _stereo_detection.match_filename and not packed_file:
+		stated = {}
+	for bank in [
+		mode_memory, whisper, chroma_memory, audio_timing, subtitle_timing, skip_range.memory
+	]:
+		bank.register_usb_identity(uri, str(metadata.get("usb_identity", "")))
 	var saved_sync := mode_memory.lookup(uri) if restore_mode else {}
 	if not _next_layout_override.is_empty():
 		saved_sync = _next_layout_override.duplicate(true)
+	stereo_size = int(saved_sync.get("stereo_size", 0))
+	mirror_axes = Vector2i(
+		int(saved_sync.get("mirror_h", false)), int(saved_sync.get("mirror_v", false))
+	)
+	video_aspect_factor = float(saved_sync.get("video_aspect_factor", 1))
+	video_aspect_preset = str(saved_sync.get("video_aspect_preset", "original"))
+	black_bars.restore(saved_sync.get("video_trim"))
+	black_bars.automatic = bool(saved_sync.get("auto_crop", false))
+	secondary_delay_ms = int(saved_sync.get("secondary_delay_ms", 0))
+	_timing_keys.clear()
+	_timing_edits.clear()
+	sync_rejected = false
+	_recheck = false
+	_language_applied.clear()
 	var playback_grade: Variant = (
 		saved_sync.get("color_grade", default_color_grade)
 		if history_enabled
@@ -628,7 +864,7 @@ func open_local(
 		_tracks_pending.erase("secondary_subtitle")
 	subtitle_delay_ms = int(saved_sync.get("subtitle_delay_ms", 0))
 	subtitles.set_delay(subtitle_delay_ms / 1000.0)
-	dual_subtitles.state.set_delay(subtitle_delay_ms / 1000.0)
+	dual_subtitles.state.set_delay(secondary_delay_ms / 1000.0)
 	audio_delay_ms = int(saved_sync.get("audio_delay_ms", 0))
 	_stall_watch.allow(absi(audio_delay_ms))
 	external_subtitle_uri = str(saved_sync.get("external_subtitle_uri", ""))
@@ -707,6 +943,33 @@ func open_local(
 		and mode_lock.is_empty()
 	)
 	_stereo_detection.begin(_auto_stereo)
+	if (
+		_auto_stereo
+		and saved_sync.get("layout_auto", false)
+		and not (reuse_last_mode and not last_video_mode.is_empty())
+	):
+		_layout_pending = stated
+	if (
+		(_layout_pending == null and Naming.has_layout_marker(_layout_basename))
+		or not _stereo_detection.match_frames
+	):
+		_stereo_detection.cancel()
+	alignment.begin(saved_sync.get("auto_vertical", false), top_bottom)
+	skip_range.remember_settings = history_enabled
+	skip_range.begin(uri, metadata.get("location", {}), metadata, restore_mode, true)
+	start_ms = skip_range.opening(
+		start_ms,
+		int(metadata.get("duration_ms", 0)),
+		not restore_mode or bool(metadata.get("bookmark", false))
+	)
+	connect_playback_signals()
+	apply_network_cache()
+	chroma.open_file(chroma_memory, uri, 0, packed_alpha)
+	if not history_enabled:
+		chroma.set_enabled(false)
+	if layer_controller and "chroma" in layer_controller and "window" in layer_controller:
+		layer_controller.chroma = chroma
+		layer_controller.window = window
 	display_name = title
 	_bookmark_metadata = metadata.duplicate(true)
 	if not _bookmark_metadata.has("movie_uri"):
@@ -745,9 +1008,19 @@ func open_local(
 		stereo_sbs,
 		true,
 		stereo_sbs and top_bottom,
-		SeekPolicy.normalize(seek_mode) == SeekPolicy.EXACT
+		skip_range.skipping_opening() or SeekPolicy.normalize(seek_mode) == SeekPolicy.EXACT
 	)
 	media.begin(id)
+	chroma.bind_session(uri, id)
+	var mix := whisper.lookup(uri) if history_enabled else {}
+	gain_step = int(mix.get("step", 0))
+	quiet_boost = bool(mix.get("enabled", false))
+	set_file_audio(gain_step, quiet_boost, false)
+	chapters = Points.from_metadata(metadata)
+	point_source.platform = platform
+	pictures.platform = platform
+	if id > 0:
+		point_source.start(uri, metadata)
 	set_hdr_to_sdr(hdr_to_sdr)
 	subtitle_follow.reset()
 	server_playback.begin(uri, history_enabled)
@@ -789,6 +1062,7 @@ func open_local(
 
 
 func _unbind() -> void:
+	chroma.detach_eye_buffer(panel, material)
 	_release_bitmap()
 	var previous: Dictionary = _binding.unbind()
 	if platform and not previous.is_empty():
@@ -803,6 +1077,14 @@ func _unbind() -> void:
 
 
 func close_video() -> void:
+	speed_hold.finish(self)
+	point_source.cancel()
+	pictures.cancel()
+	chapters.clear()
+	frame_step.clear()
+	bookmark_loop.reset()
+	window.end()
+	globe.finish(media.session_id)
 	_record_history(true)
 	server_playback.poll(self, true)
 	server_playback.finish(platform)
@@ -827,6 +1109,9 @@ func close_video() -> void:
 	_subtitle_loading = false
 	_sync_pending = false
 	commit_immersive_adjustments()
+	space_lock.release()
+	alignment.begin()
+	stereo_size = 0
 	viewing_eye = 0
 	stereo_horizontal = 0.0
 	stereo_vertical = 0.0
@@ -925,7 +1210,11 @@ func _record_history(force: bool = false) -> void:
 		recent_files.set_cover(local_uri, _library_cover)
 	_history_save_ms = now + 5000
 	if not recent_files.save_progress(
-		local_uri, position_ms, control.duration_ms, media.state == "ended", force
+		local_uri,
+		position_ms,
+		control.duration_ms,
+		media.state == "ended" or skip_range.over(position_ms),
+		force
 	):
 		Log.record("recent_file_save_failed", {"error": recent_files.last_error})
 
@@ -1081,6 +1370,13 @@ func _try_revision() -> void:
 	_surface_context.clear()
 	_surface_eof_ms = -1
 	media.begin(id)
+	chroma.bind_session(local_uri, id)
+	if alignment.busy:
+		alignment.begin(alignment.enabled, top_bottom)
+	if _stereo_detection.probe and _stereo_detection.probe.busy:
+		_stereo_detection.token += 1
+		_stereo_detection.probe.busy = false
+	black_bars.seek()
 	_waiting_first = true
 	set_hdr_to_sdr(hdr_to_sdr)
 	subtitle_follow.reset()
@@ -1136,6 +1432,12 @@ func alpha_available() -> bool:
 ## Explicit user intent is accepted independently of automatic detection confidence.
 ## Layout/frame checks stay at presentation time and are exposed to the UI.
 func set_alpha(enabled: bool) -> bool:
+	if enabled and chroma.wanted():
+		chroma.set_enabled(false, false)
+		if history_enabled:
+			chroma.commit(chroma_memory)
+		chroma.detach_eye_buffer(panel, material)
+	chroma.packed_alpha = enabled
 	packed_alpha = enabled
 	packed_alpha_forced = enabled
 	_apply_packed()
@@ -1345,7 +1647,14 @@ func _fallback_from_surface(
 	var curve := screen_curve
 	var rotation := screen_rotation
 	var eye := viewing_eye
-	var alignment := Vector2(stereo_horizontal, stereo_vertical)
+	var prior_alignment := Vector2(stereo_horizontal, stereo_vertical)
+	var locked := space_lock.enabled
+	var lock_pose := (
+		Transform3D(space_lock.orientation, space_lock.anchor) if locked else Transform3D.IDENTITY
+	)
+	var window_stage := window.stage
+	var auto_layout := _auto_stereo
+	var keying := chroma.snapshot() if chroma.wanted() else {}
 	var snapshot := {
 		"geometry": geometry,
 		"stereo_sbs": stereo_sbs,
@@ -1367,6 +1676,7 @@ func _fallback_from_surface(
 	}
 	for key in preload("res://scripts/immersive_adjustments.gd").KEYS:
 		snapshot[key] = get(key)
+	snapshot.merge(view_options())
 	_next_layout_override = snapshot.duplicate(true)
 	var saved_seek_mode := seek_mode
 	seek_mode = SeekPolicy.EXACT
@@ -1382,8 +1692,19 @@ func _fallback_from_surface(
 		_track_choices = snapshot.track_choices.duplicate(true)
 		_tracks_pending = _track_choices.duplicate(true)
 		viewing_eye = eye
-		stereo_horizontal = alignment.x
-		stereo_vertical = alignment.y
+		stereo_horizontal = prior_alignment.x
+		stereo_vertical = prior_alignment.y
+		if locked:
+			space_lock.lock(lock_pose, space_lock.radius)
+		if not window_stage.is_empty():
+			window.begin(self, window_stage == "drawing")
+		chroma.packed_alpha = packed_alpha
+		chroma.apply_saved(keying)
+		_auto_stereo = auto_layout
+		if auto_layout and _stereo_detection.match_frames:
+			_layout_pending = (
+				Naming.from_name(_layout_basename) if _stereo_detection.match_filename else {}
+			)
 		stereo_focus_mode = int(snapshot.stereo_focus_mode)
 		stereo_focus = float(snapshot.stereo_focus)
 		flat_pose = pose
@@ -1433,6 +1754,7 @@ func commit_stereo_focus() -> void:
 func stereo_focus_active() -> bool:
 	return (
 		stereo_focus_mode in [1, 2]
+		and not space_lock.enabled
 		and stereo_sbs
 		and viewing_eye == 0
 		and geometry != Geometry.Geometry.FLAT
@@ -1440,7 +1762,16 @@ func stereo_focus_active() -> bool:
 
 
 func stereo_alignment_active() -> bool:
-	return stereo_sbs and viewing_eye == 0 and (stereo_horizontal != 0.0 or stereo_vertical != 0.0)
+	return (
+		stereo_sbs
+		and viewing_eye == 0
+		and (
+			stereo_horizontal != 0.0
+			or stereo_vertical != 0.0
+			or alignment.enabled
+			or stereo_size != 0
+		)
+	)
 
 
 func _apply_stereo_focus() -> void:
@@ -1656,35 +1987,127 @@ func toggle_play() -> void:
 	changed.emit()
 
 
+func _send_sync() -> bool:
+	if not media.accepts(media.session_id):
+		return false
+	if PlatformMethods.supports(platform, "set_mpv_sync_with_secondary"):
+		return platform.set_mpv_sync_with_secondary(
+			media.session_id, subtitle_delay_ms, audio_delay_ms, secondary_delay_ms
+		)
+	return (
+		PlatformMethods.supports(platform, "set_mpv_sync")
+		and platform.set_mpv_sync(media.session_id, subtitle_delay_ms, audio_delay_ms)
+	)
+
+
 func set_sync_delay(key: String, value: float) -> bool:
 	if (
-		key not in ["subtitle_delay_ms", "audio_delay_ms"]
+		key not in ["subtitle_delay_ms", "secondary_delay_ms", "audio_delay_ms"]
 		or not is_finite(value)
-		or value < -10000
-		or value > 10000
+		or absf(value) > (10000 if key == "audio_delay_ms" else 60000)
 	):
 		return false
-	var sub := roundi(value) if key == "subtitle_delay_ms" else subtitle_delay_ms
-	var audio := roundi(value) if key == "audio_delay_ms" else audio_delay_ms
 	if (
-		not PlatformMethods.supports(platform, "set_mpv_sync")
-		or not media.accepts(media.session_id)
+		key == "secondary_delay_ms"
+		and not PlatformMethods.supports(platform, "set_mpv_sync_with_secondary")
 	):
 		return false
-	if not platform.set_mpv_sync(media.session_id, sub, audio):
+	var previous := audio_delay_ms
+	var old: int = get(key)
+	set(key, roundi(value))
+	sync_rejected = not _send_sync()
+	if sync_rejected:
+		set(key, old)
 		return false
-	subtitle_delay_ms = sub
-	subtitles.set_delay(subtitle_delay_ms / 1000.0)
-	dual_subtitles.state.set_delay(subtitle_delay_ms / 1000.0)
-	_stall_watch.allow(absi(audio - audio_delay_ms))
-	audio_delay_ms = audio
+	_timing_edits[key] = true
+	_stall_watch.allow(absi(previous - audio_delay_ms))
+	_apply_accepted_delays()
 	_clear_subtitle_text()
 	changed.emit()
 	return true
 
 
+func _apply_accepted_delays() -> void:
+	subtitles.set_delay(subtitle_delay_ms / 1000.0)
+	dual_subtitles.state.set_delay(secondary_delay_ms / 1000.0)
+
+
 func commit_sync() -> void:
+	if history_enabled and _remember_file:
+		for field in _timing_edits:
+			if not _timing_keys.has(field):
+				continue
+			var bank: RefCounted = audio_timing if field == "audio_delay_ms" else subtitle_timing
+			if bank.remember_track(local_uri, _timing_keys[field], float(get(field)) / 1000.0):
+				bank.save()
+	_timing_edits.clear()
 	_remember_mode()
+
+
+func _apply_languages(details: Dictionary) -> void:
+	for kind in ["audio", "subtitle"]:
+		var tracks: Array = details.get(kind + "_tracks", [])
+		if tracks.is_empty() or _language_applied.has(kind) or _track_choices.has(kind):
+			continue
+		if kind == "subtitle" and (_subtitle_loading or not _pending_external_uri.is_empty()):
+			continue
+		var id: Variant = TrackPreference.startup(kind, tracks, language_order)
+		if (
+			id == null
+			or (_apply_audio_track(id) if kind == "audio" else set_subtitle_track(id, false))
+		):
+			_language_applied[kind] = true
+			if id != null and kind == "audio":
+				_clone_applied = true
+
+
+func refresh_track_timing(pump := false) -> void:
+	var details: Dictionary = media.playback.get("details", {})
+	var ids := {
+		"audio_delay_ms": audio_track_id,
+		"subtitle_delay_ms": dual_subtitles.primary_id(),
+		"secondary_delay_ms": dual_subtitles.state.requested_track
+	}
+	for field in ids:
+		if ids[field] == 0:
+			_timing_keys.erase(field)
+			continue
+		var audio: bool = field == "audio_delay_ms"
+		var tracks: Array = details.get("audio_tracks" if audio else "subtitle_tracks", [])
+		for track in tracks:
+			if (
+				int(track.get("id", 0)) != ids[field]
+				and not (ids[field] < 0 and track.get("selected", false))
+			):
+				continue
+			var key := Timing.track_key(track)
+			if _timing_keys.get(field) == key:
+				break
+			var bank: RefCounted = audio_timing if audio else subtitle_timing
+			if history_enabled and not bank.lookup(local_uri).is_empty():
+				set(
+					field,
+					roundi(1000 * bank.for_track(local_uri, key, field != "secondary_delay_ms"))
+				)
+				_sync_pending = true
+			_timing_keys[field] = key
+			break
+	if _sync_pending:
+		_sync_pending = not _send_sync()
+		if _sync_pending and (absi(subtitle_delay_ms) > 10000 or absi(secondary_delay_ms) > 10000):
+			# Older bridges reject long delays. Do not retry that same value every frame.
+			sync_rejected = true
+			subtitle_delay_ms = 0
+			secondary_delay_ms = 0
+			_sync_pending = not _send_sync()
+		if not _sync_pending:
+			_apply_accepted_delays()
+	if (
+		pump
+		and not requested_play
+		and PlatformMethods.supports(platform, "pump_mpv_text_subtitles")
+	):
+		platform.pump_mpv_text_subtitles(media.session_id)
 
 
 func pick_external_subtitle() -> void:
@@ -1796,6 +2219,7 @@ func _apply_audio_track(track_id: int) -> bool:
 	if audio_track_id != track_id:
 		_stall_watch.reset()
 	audio_track_id = track_id
+	refresh_track_timing()
 	_audio_pending = false
 	changed.emit()
 	return true
@@ -1888,6 +2312,8 @@ func seek_absolute(position_ms: int, mode: String = "") -> bool:
 	if not platform or not media.accepts(media.session_id):
 		return false
 	control.seek_absolute(position_ms)
+	skip_range.manual_seek()
+	bookmark_loop.manual_seek(control.target_ms)
 	_request_revision(control.target_ms, mode)
 	return true
 
@@ -2006,6 +2432,7 @@ func set_subtitle_track(track_id: int, remember: bool = true) -> bool:
 	if not platform.set_mpv_subtitle(media.session_id, track_id):
 		return false
 	subtitles.select(track_id)
+	refresh_track_timing(track_id != 0 and not dual_subtitles.primary_is_bitmap())
 	_release_bitmap()
 	dual_subtitles.primary_changed()
 	if remember:
@@ -2113,7 +2540,7 @@ func _poll_subtitles() -> void:
 			dual_subtitles.observe(snapshot)
 	if now - _subtitle_received_ms > 1000:
 		_clear_subtitle_text()
-	caption.text = dual_subtitles.compose()
+	caption.text = dual_subtitles.compose(subtitle_line)
 	caption.visible = not caption.text.is_empty()
 	if caption.visible:
 		_place_caption()
@@ -2175,13 +2602,18 @@ func _place_caption_below(pose: Transform3D) -> void:
 func _place_caption() -> void:
 	caption.modulate = CaptionPalette.INK[CaptionPalette.index(subtitle_palette)]
 	caption.outline_modulate = CaptionPalette.outline(subtitle_palette)
+	var style := Style.colors(subtitle_style)
+	if not subtitle_style.is_empty():
+		caption.modulate = style.text_color
+		caption.outline_modulate = style.outline_color
+	caption.outline_size = Style.outline_size(style, subtitle_size)
 	caption.modulate.a = 1.0 - subtitle_transparency / 100.0
 	caption.outline_modulate.a = caption.modulate.a
 	if geometry == Geometry.Geometry.FLAT:
 		# Ordinary video captions stay on the screen, independent of immersive preferences.
 		var pose := subtitle_transform()
 		caption.font_size = roundi(40 * subtitle_size)
-		caption.outline_size = maxi(2, roundi(8 * subtitle_size))
+
 		var pixel_size := 0.0016 * screen_scale
 		caption.pixel_size = pixel_size
 		var extent := flat_caption_extent()
@@ -2208,10 +2640,15 @@ func _place_caption() -> void:
 		caption.global_transform = Transform3D(pose.basis, anchor)
 		if subtitle_below_screen:
 			_place_caption_below(pose)
+		if stereo_sbs and view_camera and subtitle_eye == 0 and subtitle_pop_out > 0:
+			caption.global_transform = SubtitleDepth.flat_plane(
+				caption.global_transform, view_camera.global_position, subtitle_pop_out
+			)
 		return
 	# Anchor in the video's coordinates, like burned-in captions. Head pose never changes it.
 	# Direction/recenter/zoom move captions with the video; roll is excluded by the independent surface.
 	caption.layers = 0  # The live text patch is drawn only by the video's shader.
+	projected_subtitles.backdrop = subtitle_backdrop
 	projected_subtitles.update_patch(
 		caption,
 		material,
@@ -2263,6 +2700,8 @@ func seek_relative(delta_ms: int) -> bool:
 	if not platform or not media.accepts(media.session_id):
 		return false
 	control.seek_relative(delta_ms)
+	skip_range.manual_seek()
+	bookmark_loop.manual_seek(control.target_ms)
 	_request_revision(control.target_ms, SeekPolicy.relative(seek_mode, delta_ms), delta_ms > 0)
 	return true
 
@@ -2451,9 +2890,102 @@ func set_viewing_eye(value: int) -> bool:
 	return true
 
 
+func view_options() -> Dictionary:
+	var options := {
+		"stereo_size": stereo_size,
+		"auto_vertical": alignment.enabled,
+		"mirror_h": mirror_axes.x != 0,
+		"mirror_v": mirror_axes.y != 0,
+		"auto_crop": black_bars.automatic,
+		"video_aspect_preset": video_aspect_preset,
+		"video_aspect_factor": video_aspect_factor,
+		"secondary_delay_ms": secondary_delay_ms
+	}
+	if black_bars.manual:
+		options.video_trim = black_bars.snapshot()
+	return options
+
+
+func view_mode() -> Dictionary:
+	return {
+		"geometry": geometry,
+		"stereo_sbs": stereo_sbs,
+		"viewing_eye": viewing_eye,
+		"stereo_size": stereo_size,
+		"space_lock": space_lock.enabled,
+		"packed_alpha": packed_alpha,
+		"swap_eyes": swap_eyes,
+		"stereo_vertical": stereo_vertical
+	}
+
+
+func change_view(key: String, value: Variant, commit := true) -> bool:
+	match key:
+		"auto_vertical":
+			alignment.begin(value, top_bottom)
+		"space_lock":
+			lock_space(value)
+		"lock_distance":
+			space_lock.radius = float(value)
+		"mirror_h", "mirror_v":
+			mirror_axes[0 if key == "mirror_h" else 1] = int(value)
+			black_bars.reset_tracking()
+		"video_aspect_preset":
+			if value not in Aspect.PRESETS:
+				return false
+			video_aspect_preset = value
+		"video_aspect_factor":
+			video_aspect_factor = clampf(value, 0.5, 2.0)
+		"crop_mode":
+			black_bars.automatic = value == Bars.AUTO
+			if value == Bars.MANUAL:
+				black_bars.begin_edit()
+				black_bars.commit()
+			else:
+				black_bars.restore()
+		"crop_left", "crop_top", "crop_right", "crop_bottom":
+			var edge := ["crop_left", "crop_top", "crop_right", "crop_bottom"].find(key)
+			black_bars.begin_edit()
+			black_bars.draft[edge] = clampf(value, 0, 0.8 - black_bars.draft[(edge + 2) % 4])
+			black_bars.commit()
+		"chroma", "chroma_preset", "chroma_similarity", "chroma_despill", "chroma_smoothness":
+			if key == "chroma":
+				if value and packed_file:
+					return false
+				if value and packed_alpha:
+					set_alpha(false)
+				chroma.set_enabled(value, packed_alpha)
+			elif key == "chroma_preset":
+				chroma.set_preset(value)
+			else:
+				chroma.set_parameter(key, value)
+			if not chroma.wanted():
+				chroma.detach_eye_buffer(panel, material)
+			if commit and history_enabled and not chroma.packed_alpha:
+				chroma.commit(chroma_memory)
+		_:
+			return false
+	if surface_requested and (alignment.enabled or black_bars.automatic or chroma.wanted()):
+		request_shader_fallback()
+	_apply_geometry()
+	if commit:
+		_remember_mode()
+	changed.emit()
+	return true
+
+
 func set_stereo_alignment(key: String, value: float) -> bool:
 	if not stereo_sbs or viewing_eye != 0 or not is_finite(value):
 		return false
+	if key == "stereo_size":
+		if not StereoView.supports_size(geometry) or space_lock.enabled:
+			return false
+		stereo_size = clampi(roundi(value), -50, 50)
+		_stereo_view_dirty = true
+		_apply_stereo_view()
+		return true
+	if key == "stereo_vertical":
+		alignment.manual_adjustment()
 	if key not in ["stereo_horizontal", "stereo_vertical"]:
 		return false
 	var limit := (
@@ -2479,6 +3011,8 @@ func zoom_view(amount: float) -> void:
 
 
 func set_immersive_adjustment(key: String, value: float) -> bool:
+	if space_lock.enabled:
+		return false
 	var policy := preload("res://scripts/immersive_adjustments.gd")
 	if geometry == Geometry.Geometry.FLAT or key not in policy.KEYS or not is_finite(value):
 		return false
@@ -2507,6 +3041,8 @@ func reset_immersive_adjustments() -> void:
 
 
 func reset_stereo_alignment() -> void:
+	stereo_size = 0
+	alignment.manual_adjustment()
 	stereo_horizontal = 0.0
 	stereo_vertical = 0.0
 	_stereo_view_dirty = true
@@ -2528,23 +3064,31 @@ func _apply_stereo_view() -> void:
 	if not material:
 		return
 	# Native stereo only: mono and generated 2D->3D never inherit these corrections.
+	if alignment.top_bottom != top_bottom:
+		alignment.begin(alignment.enabled, top_bottom)
+	var mode := view_mode()
+	StereoView.apply_size(material, mode, SPHERE_RADIUS)
 	material.set_shader_parameter("viewing_eye", viewing_eye if stereo_sbs else 0)
 	material.set_shader_parameter(
 		"stereo_offset",
-		Vector2(stereo_horizontal, stereo_vertical) * 0.01 if stereo_sbs else Vector2.ZERO
+		(
+			Vector2(stereo_horizontal, alignment.shown_vertical(mode)) * 0.01
+			if stereo_sbs
+			else Vector2.ZERO
+		)
 	)
 
 
 func enable_auto_stereo() -> void:
+	_recheck = true
 	_unlock_mode()
 	_auto_stereo = true
-	var stated := Naming.from_name(_layout_basename)
-	if not stated.has("geometry"):
-		stated.geometry = geometry
-	_layout_pending = stated
+	_stereo_detection.begin(true)
+	_layout_pending = Naming.from_name(_layout_basename) if _stereo_detection.match_filename else {}
 	if int(media.format.get("width", 0)) > 0:
 		_complete_layout()
-	_stereo_detection.begin(true)
+	if surface_requested and _stereo_detection.match_frames:
+		request_shader_fallback()
 	_remember_mode()
 	changed.emit()
 
@@ -2580,7 +3124,7 @@ func _apply_automatic_stereo(chosen: Dictionary, source: String) -> void:
 
 
 func _accept_stereo_detection(request: int, result: Dictionary) -> void:
-	if not _auto_stereo:
+	if not _auto_stereo or not _stereo_detection.match_frames:
 		return
 	var axis := _stereo_detection.accept(request, result)
 	if axis.is_empty():
@@ -2593,110 +3137,231 @@ func _accept_stereo_detection(request: int, result: Dictionary) -> void:
 	_apply_automatic_stereo(chosen, "image")
 
 
-## A tiny full-frame GPU sample; pin ownership and independent wrappers match thumbnail capture.
-## CPU matching runs off the render/main thread, and stale/manual requests cannot apply results.
+var globe_pending := false
+
+
+func request_globe() -> void:
+	if geometry == 0 or packed_alpha or chroma.wanted() or globe.active():
+		return
+	globe_pending = true
+	if surface_requested:
+		request_shader_fallback()
+
+
+## Share the pin and readback budget. Each job carries its own source generation.
 func _maybe_detect_stereo() -> void:
-	if (
-		not _auto_stereo
-		or not _stereo_detection.pending
-		or (diagnostics != null and diagnostics.benchmark)
-	):
-		return
-	if Naming.has_layout_marker(_layout_basename):
-		_stereo_detection.cancel()
-		return
 	if (
 		_stereo_detection_busy
 		or _thumbnail_busy
-		or (diagnostics != null and diagnostics.pixel_busy)
+		or (diagnostics and (diagnostics.pixel_busy or diagnostics.benchmark))
 		or _waiting_first
 		or not _pending_revision.is_empty()
 		or media.state not in ["playing", "paused", "ended"]
 		or media.last_pair.is_empty()
 		or not _binding.material
+		or not PlatformMethods.supports(platform, "pin_mpv_pair")
+		or not PlatformMethods.supports(platform, "release_mpv_pair_pin")
 	):
 		return
-	if Naming.has_stereo_metadata(media.format):
-		var stated := Naming.from_name(_layout_basename)
-		stated.geometry = geometry
-		var explicit := Naming.complete(
-			stated,
-			int(media.format.width),
-			int(media.format.height),
-			media.format,
-			_layout_basename
-		)
-		_apply_automatic_stereo(explicit, "metadata")
+	if not (
+		globe_pending or alignment.enabled or black_bars.wants_sample() or _stereo_detection.pending
+	):
 		return
 	var pair := media.last_pair.duplicate(true)
-	if not _stereo_detection.wants(int(pair.frame_id), media.state in ["paused", "ended"]):
+	var pts := int(pair.get("pts_us", -1))
+	var now := Time.get_ticks_msec()
+	var paused := not requested_play
+	var job := (
+		_stereo_detection.request_layout(pts, paused, now)
+		if _auto_stereo and _stereo_detection.match_frames and not globe_pending
+		else {}
+	)
+	var kind := "layout"
+	var crop := Vector4(0, 0, 1, 1)
+	var size := Vector2i(192, 108)
+	var request := 0
+	var analyze: Callable
+	if globe_pending:
+		kind = "globe"
+		size = Vector2i(1024, 512)
+		globe_pending = false
+	elif not job.is_empty():
+		size = job.size
+		request = job.token
+		analyze = func(img): return StereoDetection.analyze_layout(job, img)
+	elif Alignment.supported(view_mode()) and alignment.ready(pts, now):
+		kind = "alignment"
+		request = alignment.epoch
+		size = Alignment.size_for(top_bottom)
+		crop = Alignment.crop(top_bottom)
+		analyze = Alignment.measure.bind(top_bottom)
+	elif geometry == 0 and black_bars.due(now, requested_play, pts, false):
+		kind = "bars"
+		request = black_bars.epoch
+		size = Bars.sample_size(stereo_sbs, top_bottom)
+		analyze = Bars.measure_frame.bind(stereo_sbs, top_bottom)
+	elif (
+		_auto_stereo
+		and not _stereo_detection.probe
+		and _stereo_detection.match_frames
+		and _stereo_detection.wants(int(pair.frame_id), paused)
+	):
+		kind = "packing"
+		request = _stereo_detection.started(int(pair.frame_id))
+		analyze = StereoDetection.classify
+	else:
 		return
 	if not platform.pin_mpv_pair(int(pair.session_id), int(pair.slot_token)):
+		receive_picture_analysis(media.session_id, kind, request, null)
 		return
-	var request := _stereo_detection.started(int(pair.frame_id))
 	_stereo_detection_busy = true
 	_stereo_capture_busy = true
 	_stereo_pin = pair
 	var binding := Binding.new()
 	_stereo_capture_binding = binding
 	var target := ShaderMaterial.new()
-	if not binding.bind(target, pair):
-		platform.release_mpv_pair_pin(int(pair.session_id), int(pair.slot_token))
-		_stereo_pin = {}
-		_stereo_capture_binding = null
-		_stereo_capture_busy = false
-		_stereo_detection_busy = false
-		_stereo_detection.accept(request, {})
-		return
-	var scale: Array = pair.get("color_uv_scale", [1.0, 1.0])
-	var image: Image = await Thumbnails.capture(
-		self,
-		binding.color_texture(),
-		false,
-		false,
-		Vector4(0, 0, 1, 1),
-		Vector2(float(scale[0]), float(scale[1])),
-		false,
-		Vector2i(192, 108)
-	)
-	binding.unbind()
+	var image: Image
+	if binding.bind(target, pair):
+		var scale: Array = pair.get("color_uv_scale", [1.0, 1.0])
+		image = await Thumbnails.capture(
+			self,
+			binding.color_texture(),
+			false,
+			false,
+			crop,
+			Vector2(scale[0], scale[1]),
+			false,
+			size
+		)
+		binding.unbind()
 	platform.release_mpv_pair_pin(int(pair.session_id), int(pair.slot_token))
 	_stereo_pin = {}
 	_stereo_capture_binding = null
 	_stereo_capture_busy = false
-	if request != _stereo_detection.token or not image or image.is_empty():
-		_stereo_detection_busy = false
-		_stereo_detection.accept(request, {})
-		return
-	var worker := Thread.new()
-	_stereo_thread = worker
-	if worker.start(StereoDetection.classify.bind(image), Thread.PRIORITY_LOW) != OK:
-		_stereo_thread = null
-		_stereo_detection_busy = false
-		_stereo_detection.accept(request, {})
-		return
-	while worker.is_alive():
-		await get_tree().process_frame
-	var result: Variant = worker.wait_to_finish()
-	_stereo_thread = null
+	var result: Variant = null
+	if image and not image.is_empty():
+		if kind == "globe":
+			result = image
+		else:
+			var worker := Thread.new()
+			if worker.start(analyze.bind(image), Thread.PRIORITY_LOW) == OK:
+				_stereo_thread = worker
+				while worker.is_alive():
+					await get_tree().process_frame
+				result = worker.wait_to_finish()
+				_stereo_thread = null
 	_stereo_detection_busy = false
-	_accept_stereo_detection(request, result if result is Dictionary else {})
+	receive_picture_analysis(int(pair.session_id), kind, request, result)
+
+
+## A completed read may belong to a frame released during a seek or projection change.
+func receive_picture_analysis(session: int, kind: String, request: int, result: Variant) -> void:
+	if not media.accepts(session) or _waiting_first:
+		return
+	match kind:
+		"globe":
+			if not result or not view_camera or geometry == 0:
+				return
+			var head := view_camera.global_transform
+			var mode := view_mode()
+			mode.merge(
+				{
+					"top_bottom": top_bottom,
+					"stereo_half": stereo_half,
+					"fisheye_fov": float(fisheye_fov),
+					"mirror_axes": Vector2(mirror_axes),
+					"chroma": chroma.wanted(),
+					"crop_basis": globe.view_basis(head, panel.global_transform, SPHERE_RADIUS)
+				}
+			)
+			if globe.begin(
+				self,
+				head,
+				ImageTexture.create_from_image(result),
+				media.session_id,
+				requested_play,
+				mode
+			):
+				if requested_play:
+					toggle_play()
+				if layer_controller:
+					layer_controller.hide(self)
+				panel.visible = false
+				caption.visible = false
+				_subtitle_surface.visible = false
+		"packing":
+			_accept_stereo_detection(request, result if result is Dictionary else {})
+		"layout":
+			var chosen := _stereo_detection.accept_layout(
+				request, result if result is int else 0, not requested_play
+			)
+			if not _stereo_detection.probe and request == _stereo_detection.token:
+				_stereo_detection.pending = false
+			if chosen.is_empty() or not _auto_stereo:
+				return
+			_apply_layout(chosen)
+			_remember_mode()
+		"alignment":
+			alignment.observe(result if result is float else INF, request)
+			_apply_stereo_view()
+		"bars":
+			if not result is Dictionary or geometry != 0 or request != black_bars.epoch:
+				return
+			black_bars.accept(result, request, 0, mirror_axes)
+			_apply_geometry()
+	changed.emit()
 
 
 ## Names/metadata/shape resolve first; ambiguous packed stereo is checked from image samples.
 func _complete_layout() -> void:
 	if _layout_pending == null:
 		return
-	var chosen := preload("res://scripts/video_mode_default.gd").resolve(
-		_layout_pending,
-		int(media.format.width),
-		int(media.format.height),
-		media.format,
-		_layout_basename,
-		last_video_mode,
-		reuse_last_mode
+	var title := _layout_basename if _stereo_detection.match_filename else ""
+	var format := media.format.duplicate()
+	format.video_3d_format = _bookmark_metadata.get("video_3d_format", "")
+	var chosen := _stereo_detection.begin_layout(title, format)
+	var explicit := (
+		Naming.has_layout_marker(title)
+		or Naming.has_stereo_metadata(format)
+		or not str(format.video_3d_format).is_empty()
 	)
+	if (
+		not _auto_stereo
+		or (
+			surface_requested
+			and not explicit
+			and float(format.width) / maxf(1, format.height) >= 3.2
+		)
+		or (not _recheck and reuse_last_mode and not last_video_mode.is_empty() and not explicit)
+	):
+		chosen = preload("res://scripts/video_mode_default.gd").resolve(
+			_layout_pending,
+			int(format.width),
+			int(format.height),
+			format,
+			title,
+			last_video_mode,
+			reuse_last_mode
+		)
+		_stereo_detection.cancel()
+	elif not explicit and not _stereo_detection.probe and _stereo_detection.match_frames:
+		_stereo_detection.begin(true)
+	_stereo_detection.pending = _stereo_detection.pending or _stereo_detection.probe != null
+	if _recheck and _stereo_detection.probe:
+		_stereo_detection.probe.manual = true
+		chosen = {
+			"geometry": geometry,
+			"stereo": stereo_sbs,
+			"top_bottom": top_bottom,
+			"stereo_half": stereo_half,
+			"swap": swap_eyes
+		}
+	_recheck = false
 	_layout_pending = null
+	_apply_layout(chosen)
+
+
+func _apply_layout(chosen: Dictionary) -> void:
 	if chosen.has("fisheye_fov"):
 		fisheye_fov = int(chosen.fisheye_fov)
 	swap_eyes = chosen.swap
@@ -2760,6 +3425,7 @@ func _remember_mode() -> void:
 		"external_subtitle_uri": external_subtitle_uri,
 		"subtitle_encodings": subtitle_encodings.duplicate(true)
 	}
+	mode.merge(view_options())
 	var previous := mode_memory.lookup(local_uri)
 	if previous.has("color_grade"):
 		mode["color_grade"] = previous.color_grade
@@ -2896,6 +3562,7 @@ func _present_pending() -> void:
 		platform.set_mpv_playing(media.session_id, requested_play and not stick_scrubbing)
 	else:
 		control.observe(int(int(claimed.pts_us) / 1000), control.duration_ms)
+	frame_step.presented(int(claimed.pts_us))
 	if media.frame_counter == 1:
 		if diagnostics:
 			diagnostics.first_pair_bound(claimed)
@@ -2916,6 +3583,35 @@ func _on_state(id: int, payload: String) -> void:
 		return
 	var report: Variant = JSON.parse_string(payload)
 	if not report is Dictionary:
+		return
+	if report.has("source_epoch_change"):
+		if not media.accepts(id) or not PlatformMethods.supports(platform, "revise_mpv_video"):
+			return
+		var epoch: Variant = report.source_epoch_change
+		if (
+			not epoch is Dictionary
+			or int(epoch.get("previous", 0)) <= 0
+			or int(epoch.get("next", 0)) <= int(epoch.previous)
+		):
+			return
+		if (
+			int(report.get("session_id", id)) != id
+			or (
+				media.generation > 0
+				and (
+					int(report.get("generation", media.generation)) != media.generation
+					or (
+						int(report.get("logical_session_id", media.logical_session_id))
+						!= media.logical_session_id
+					)
+				)
+			)
+		):
+			return
+		if _pending_revision.is_empty():
+			_request_revision()
+		else:
+			_try_revision()
 		return
 	if report.get("audio_focus_change", "") == "loss":
 		requested_play = false
@@ -2944,7 +3640,9 @@ func _on_state(id: int, payload: String) -> void:
 		_subtitle_import_uri = ""
 		_subtitle_loading = false
 	dual_subtitles.primary_changed()
+	_apply_languages(details)
 	_restore_track_choices()
+	refresh_track_timing()
 	recover_audio(details)
 	var size := str(details.get("file_size", ""))
 	if (
@@ -3048,7 +3746,8 @@ func check_playback_stall(now_ms: int) -> void:
 	if reopen and not local_uri.begins_with("externalvideo://"):
 		_stall_watch.restarted(at / 1000.0)
 		if PlatformMethods.supports(platform, "probe_sound_output"):
-			platform.probe_sound_output(media.session_id)
+			if platform.probe_sound_output(media.session_id):
+				_probe_session = media.session_id
 		_fallback_from_surface(local_uri, media.session_id, at, software, true)
 	else:
 		force_shader_output = true
@@ -3192,7 +3891,9 @@ func _sync_bitmap_surface() -> bool:
 			_release_bitmap()
 			return false
 		_bitmap_texture = ImageTexture.create_from_image(
-			Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, pixels)
+			Style.tint_bitmap(
+				Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, pixels), subtitle_tint
+			)
 		)
 		_bitmap_version = version
 		_bitmap_handle = handle
@@ -3212,17 +3913,28 @@ func _sync_bitmap_surface() -> bool:
 func _sync_subtitle_surface() -> void:
 	if caption:
 		var faded := false
-		if geometry == Geometry.Geometry.FLAT and caption.visible and subtitle_transparency > 0:
+		if (
+			geometry == Geometry.Geometry.FLAT
+			and caption.visible
+			and (
+				subtitle_transparency > 0 or subtitle_backdrop or (stereo_sbs and subtitle_eye != 0)
+			)
+		):
 			if not _flat_caption_canvas:
 				_flat_caption_canvas = preload("res://scripts/flat_subtitle_canvas.gd").new()
 				add_child(_flat_caption_canvas)
 			if not _faded_caption:
 				_faded_caption = preload("res://scripts/faded_caption.gd").new()
 				caption.add_child(_faded_caption)
-			faded = _faded_caption.show_caption(caption, _flat_caption_canvas)
+			faded = _faded_caption.show_caption(
+				caption, _flat_caption_canvas, subtitle_eye if stereo_sbs else 0, subtitle_backdrop
+			)
+
 			if (
 				faded
 				and layer_shown
+				and not subtitle_backdrop
+				and subtitle_eye == 0
 				and not _flat_caption_canvas.fits_surface(
 					caption, subtitle_transform(), flat_caption_extent()
 				)
@@ -3239,6 +3951,7 @@ func _sync_subtitle_surface() -> void:
 	var bitmap := _sync_bitmap_surface()
 	var separate := (
 		layer_shown
+		or (stereo_sbs and subtitle_eye != 0)
 		or not is_zero_approx(screen_rotation)
 		or (geometry == Geometry.Geometry.FLAT and flat_quarter_turns != 0)
 	)
@@ -3255,6 +3968,11 @@ func _sync_subtitle_surface() -> void:
 	else:
 		_subtitle_surface.mesh = panel.mesh
 	_subtitle_surface.global_transform = subtitle_transform()
+	_subtitle_material.set_shader_parameter("subtitle_eye", subtitle_eye if stereo_sbs else 0)
+	if bitmap and stereo_sbs and view_camera and subtitle_eye == 0:
+		_subtitle_surface.global_transform = SubtitleDepth.flat_plane(
+			_subtitle_surface.global_transform, view_camera.global_position, subtitle_pop_out
+		)
 	for key in [
 		"subtitle_world_to_patch",
 		"subtitle_texture",
@@ -3377,6 +4095,10 @@ func _subtitle_anchor_direction() -> Array:
 
 
 func completed_presentation() -> bool:
+	if bookmark_loop.active:
+		return false
+	if skip_range.finished():
+		return true
 	if (
 		not requested_play
 		or media.state != "ended"
@@ -3417,6 +4139,15 @@ func _can_loop() -> bool:
 
 
 func _process(_delta: float) -> void:
+	if globe.active():
+		if layer_controller:
+			layer_controller.hide(self)
+		if not globe.animate(_delta):
+			return
+		panel.visible = true
+		if globe.finish(media.session_id) and not requested_play:
+			toggle_play()
+		changed.emit()
 	if (
 		is_instance_valid(_focus_probe.viewport)
 		and (
@@ -3436,10 +4167,8 @@ func _process(_delta: float) -> void:
 	if subtitle_follow_view and view_camera and panel and geometry != Geometry.Geometry.FLAT:
 		subtitle_follow.tick(panel.global_basis.inverse() * -view_camera.global_basis.z, _delta)
 	server_playback.poll(self)
-	if _sync_pending and PlatformMethods.supports(platform, "set_mpv_sync"):
-		_sync_pending = not platform.set_mpv_sync(
-			media.session_id, subtitle_delay_ms, audio_delay_ms
-		)
+	if _sync_pending:
+		refresh_track_timing()
 	if (
 		not _pending_external_uri.is_empty()
 		and not _subtitle_loading
@@ -3472,12 +4201,24 @@ func _process(_delta: float) -> void:
 	_maybe_detect_stereo()
 	_maybe_capture_thumbnail()
 	_poll_subtitles()
+	if (
+		chroma.accepts_frame(local_uri, media.session_id)
+		and not layer_shown
+		and not media.last_pair.is_empty()
+	):
+		var scale: Array = media.last_pair.get("color_uv_scale", [1, 1])
+		chroma.sync_eye_buffer(
+			panel, material, borrowed_color(), packed_alpha, Vector2(scale[0], scale[1])
+		)
 	if layer_controller:
 		layer_controller.tick(self)
 	_sync_subtitle_surface()
 	check_playback_stall(Time.get_ticks_msec())
+	var settling := _waiting_first or not _pending_revision.is_empty() or _is_frozen()
+	bookmark_loop.tick(settling)
+	skip_range.tick(bookmark_loop.active, settling)
 	if _can_loop():
-		seek_absolute(0)
+		seek_absolute(skip_range.start_ms())
 
 
 func _exit_tree() -> void:

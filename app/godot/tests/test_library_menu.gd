@@ -612,7 +612,11 @@ func _run() -> void:
 	var subtitle_group := menu.rows.find_custom(
 		func(row): return row.get("group", false) and row.title == "VR subtitles"
 	)
-	var subtitles := menu.rows.slice(subtitle_group + 1)
+	var subtitles := []
+	for row in menu.rows.slice(subtitle_group + 1):
+		if row.get("group", false):
+			break
+		subtitles.append(row)
 	check(
 		(
 			subtitle_group > 0

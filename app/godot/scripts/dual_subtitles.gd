@@ -58,6 +58,8 @@ func select(id: int, remember: bool = true) -> bool:
 	if not video.platform.set_mpv_secondary_subtitle(video.media.session_id, id):
 		return false
 	state.select(id)
+	if video.has_method("refresh_track_timing"):
+		video.refresh_track_timing(id > 0)
 	if id > 0:
 		enabled = true
 	if remember:

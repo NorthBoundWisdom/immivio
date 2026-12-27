@@ -63,6 +63,10 @@ func ray(hand: String) -> Variant:
 	if not input_focused():
 		return null
 	if hand == GAZE_POINTER:
+		if host.input_coordinator.head_aim and not host.input_coordinator.volume_controls:
+			return host.input_coordinator.mouse.aim_ray(
+				host.presentation_coordinator._head_pose(), false
+			)
 		if host.input_coordinator.volume_controls:
 			var head: Variant = host.presentation_coordinator._head_pose()
 			if head != null:
@@ -75,6 +79,8 @@ func ray(hand: String) -> Variant:
 	if holding_controller(hand):
 		return controller_ray(hand)
 	if host.hand_pointers.has(hand) and host.hand_pointers[hand].source == "hand":
+		if host.input_coordinator.hand_lock.blocked(hand):
+			return null
 		return host.hand_pointers[hand].ray
 	if HandPointer.is_optical(_hand_tracker(hand)):
 		return null
@@ -96,6 +102,8 @@ func active_menu() -> Node3D:
 	var host := _host_ref.get_ref() as Node3D
 	if not is_instance_valid(host):
 		return null
+	if host.globe_menu and host.globe_menu.visible:
+		return host.globe_menu
 	if host.library_menu and host.library_menu.visible:
 		return host.library_menu
 	if host.player_menu and host.player_menu.visible:

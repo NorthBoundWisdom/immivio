@@ -233,6 +233,9 @@ func _advance_queue(session_id: int, uri: String) -> void:
 		return
 	var item = _adjacent_video(1, host.playback_queue.loop, true)
 	if item.is_empty():
+		if host.video.skip_range.finished():
+			host.video.skip_range.hold()
+			return
 		_on_menu_action("stop")
 		return
 	# An automatic next entry starts at zero; manual navigation retains its resume policy.
@@ -249,7 +252,7 @@ func _on_video_changed() -> void:
 		or bool(_is_finishing.call())
 	):
 		return
-	if host.video.media.state != "ended":
+	if host.video.media.state != "ended" and not host.video.skip_range.finished():
 		_queue_end_key = ""
 	elif not host.video.loop_enabled and host.video.completed_presentation():
 		var key = (
@@ -314,6 +317,54 @@ func _on_menu_action(operation: String) -> void:
 		host.video.forget_external_subtitle()
 		return
 	match operation:
+		"silent":
+			host.video.continue_silently()
+		"window", "draw_window":
+			if operation == "window" and host.video.window.on():
+				host.video.window.end()
+			else:
+				host.video.window.begin(host.video, operation == "draw_window")
+				if host.video.window.drawing():
+					host.player_menu.dismiss()
+			host.presentation_coordinator._update_background()
+		"globe":
+			host.video.request_globe()
+			host.player_menu.dismiss()
+		"frame_back", "frame_forward":
+			host.video.step_frame(-1 if operation == "frame_back" else 1)
+		"add_bookmark":
+			if not host.video.add_bookmark():
+				host.player_menu.bookmarks.notify(I18n.t("Bookmark save failed"))
+		"here_intro", "here_outro":
+			if host.video.skip_range.take_here(operation.replace("here", "skip")):
+				host.video.skip_range.commit()
+				host.video.changed.emit()
+		"skip_intro", "skip_outro":
+			host.video.seek_absolute(
+				(
+					host.video.skip_range.start_ms()
+					if operation == "skip_intro"
+					else host.video.skip_range.end_ms()
+				)
+			)
+		"back", "forward", "mute", "audio_next":
+			_on_menu_action(
+				{
+					"back": "seek_back",
+					"forward": "seek_forward",
+					"mute": "toggle_mute",
+					"audio_next": "audio"
+				}[operation]
+			)
+		"subtitle_next":
+			host.video.cycle_subtitle_track()
+		"mirror_video", "mirror_immersive":
+			host.settings_controller.playback_option("mirror_h", host.video.mirror_axes.x == 0)
+		"chroma":
+			host.video.change_view("chroma", not host.video.chroma.wanted())
+		"loop":
+			host.video.loop_enabled = not host.video.loop_enabled
+			host.video.changed.emit()
 		"open_file":
 			host.presentation_coordinator._show_library_menu()
 		"play":
@@ -396,6 +447,9 @@ func _on_player_setting(key: String, value: Variant) -> void:
 		host.playback_queue.configure(key, bool(value), host.video.queue_entry_uri())
 		host.settings.set_value("playback", key, bool(value))
 		host.settings.save(host.settings_path)
+		return
+	if host.settings_controller.playback_option(key, value):
+		host.player_menu.refresh()
 		return
 	match key:
 		"stereo_focus_mode", "stereo_focus":

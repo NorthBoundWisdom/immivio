@@ -14,7 +14,9 @@ void vertex() {
   }
 }
 
+uniform int subtitle_eye = 0;
 void fragment() {
+  if (subtitle_eye != 0 && int(VIEW_INDEX) + 1 != subtitle_eye) discard;
   vec4 result = caption_composite(
       vec3(0.0), 0.0,
       projected_caption());

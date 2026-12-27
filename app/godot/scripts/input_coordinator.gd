@@ -11,6 +11,15 @@ const LibraryMenu := preload("res://scripts/library_menu.gd")
 const PlatformMethods := preload("res://scripts/platform_methods.gd")
 const GAZE_POINTER := preload("res://scripts/input_source.gd").GAZE_POINTER
 
+var controls := preload("res://scripts/controls_page.gd").new()
+var hand_lock := preload("res://scripts/viewing_hand_lock.gd").new()
+var mouse := preload("res://scripts/mouse_pointer.gd").new()
+var xr_mouse := preload("res://scripts/xr_mouse.gd").new()
+var capture_slot := ""
+var head_aim := false
+var _bridge: Object
+var _axis_down := {}
+var _claimed := {}
 var volume_controls := false
 
 var _grab := {}
@@ -22,6 +31,306 @@ var _await_pinch_release := false
 
 func _init(host: Node3D) -> void:
 	_host_ref = weakref(host)
+
+
+func poll_external() -> void:
+	var host := _host_ref.get_ref() as Node3D
+	var bridge: Object = host.video.platform
+	if _bridge != bridge:
+		if (
+			is_instance_valid(_bridge)
+			and _bridge.has_signal("external_input")
+			and _bridge.is_connected("external_input", receive_external)
+		):
+			_bridge.disconnect("external_input", receive_external)
+		_bridge = bridge
+		if (
+			bridge
+			and bridge.has_signal("external_input")
+			and not PlatformMethods.supports(bridge, "external_input_poll")
+		):
+			bridge.connect("external_input", receive_external)
+	if PlatformMethods.supports(bridge, "external_input_poll"):
+		for i in 64:
+			var record: String = bridge.external_input_poll()
+			if record.is_empty():
+				break
+			receive_external(record)
+	var now := Time.get_ticks_msec()
+	if host.video.speed_hold.active():
+		host.video.speed_hold.tick(
+			host.video, controls.bindings.down.get(host.video.speed_hold.hand, {}), now
+		)
+	hand_lock.sync_context(
+		host.video.media.session_id, not host.library_menu.visible and not host.player_menu.visible
+	)
+	if volume_controls or not host.input_source.input_focused():
+		return
+	_dispatch_external(controls.external.expire_wheels(now))
+	var head: Variant = host.presentation_coordinator._head_pose()
+	if head == null:
+		return
+	xr_mouse.poll(
+		XRServer.get_tracker(xr_mouse.TRACKER) as XRPositionalTracker,
+		(
+			host.xr_camera.get_parent_node_3d().global_basis
+			if host.xr_camera.get_parent_node_3d()
+			else Basis.IDENTITY
+		),
+		head,
+		mouse,
+		_probe_input
+	)
+	var rays := {}
+	for hand in ["left_hand", "right_hand"]:
+		var ray: Variant = host.input_source.ray(hand)
+		if ray != null:
+			rays[hand] = ray
+	if not rays.is_empty():
+		mouse.release()
+	var fallback: bool = rays.is_empty() and (not host.display.preview or mouse.owning)
+	if head_aim and not fallback:
+		_cancel_pointer(GAZE_POINTER)
+	head_aim = fallback
+	if head_aim:
+		rays[GAZE_POINTER] = host.input_source.ray(GAZE_POINTER)
+		if host.input_source.active_menu():
+			host.presentation_coordinator._update_menu_pointer(GAZE_POINTER)
+	var window: RefCounted = host.video.window
+	if window.on():
+		if host.video.waiting_for_first_frame():
+			return
+		if not window.valid_for(host.video):
+			window.end()
+			host.presentation_coordinator._update_background()
+		else:
+			if rays.has(window.draw_hand):
+				window.drag(rays[window.draw_hand][0], rays[window.draw_hand][1])
+			window.draw_guide(host, rays, head.origin)
+
+
+func receive_external(payload: String) -> void:
+	var data: Variant = JSON.parse_string(payload)
+	if data is Dictionary:
+		var kind := str(data.get("kind", ""))
+		if kind.begins_with("mouse") and not xr_mouse.accepts(kind, false):
+			return
+		_probe_input(data)
+
+
+func _probe_input(data: Dictionary) -> void:
+	var host := _host_ref.get_ref() as Node3D
+	if not host.input_source.input_focused() or volume_controls:
+		return
+	var head: Variant = host.presentation_coordinator._head_pose()
+	if head == null:
+		head = host.xr_camera.global_transform
+	var source := "android:%d" % int(data.get("keycode", -1)) if data.get("kind") == "key" else ""
+	if data.get("kind") == "mouse" and int(data.get("buttons", 0)) > 0:
+		source = "mouse:%d" % int(data.buttons)
+	if not source.is_empty() and _capture_source(source):
+		return
+	_dispatch_external(controls.external.probe(data, mouse, head, Time.get_ticks_msec()), source)
+
+
+func _capture_source(source: String) -> bool:
+	var host := _host_ref.get_ref() as Node3D
+	if (
+		capture_slot.is_empty()
+		or not host.library_menu.visible
+		or host.library_menu.tab != host.library_menu.CONTROLS_TAB
+	):
+		capture_slot = ""
+		return false
+	if controls.external.assign(capture_slot, source):
+		controls.save(host.settings)
+		host.settings.save(host.settings_path)
+		capture_slot = ""
+		host.library_menu.refresh()
+	return true
+
+
+func _dispatch_external(changes: Array, source := "") -> void:
+	var host := _host_ref.get_ref() as Node3D
+	for change in changes:
+		var hand: String = change.slot.get_slice("/", 0)
+		var input: String = change.slot.get_slice("/", 1)
+		if input.begins_with("stick_"):
+			continue
+		var media_action := controls.external.media_action(source)
+		if not media_action.is_empty():
+			if (
+				change.pressed
+				and (
+					media_action in ["play", "stop"]
+					or (media_action == "pause") == host.video.requested_play
+				)
+			):
+				host._on_menu_action("stop" if media_action == "stop" else "play")
+			continue
+		if input in ["trigger_click", "grip_click"] and (mouse.owning or head_aim):
+			hand = GAZE_POINTER
+			head_aim = true
+		if change.pressed:
+			if not _bound_press(hand, input):
+				_on_pointer_button(input, hand)
+		elif not _bound_release(hand, input):
+			_on_pointer_release(input, hand)
+
+
+func _bound_release(hand: String, input: String) -> bool:
+	controls.bindings.release(hand, input)
+	var host := _host_ref.get_ref() as Node3D
+	if host.video and host.video.get("speed_hold"):
+		host.video.speed_hold.tick(
+			host.video,
+			controls.bindings.down.get(host.video.speed_hold.hand, {}),
+			Time.get_ticks_msec()
+		)
+	return _claimed.erase(hand + "/" + input)
+
+
+func _bound_press(hand: String, input: String) -> bool:
+	var host := _host_ref.get_ref() as Node3D
+	var bindings := controls.bindings
+	if (
+		hand not in bindings.HANDS
+		or not host.video
+		or host.video.local_uri.is_empty()
+		or host.input_source.active_menu()
+	):
+		return false
+	bindings.press(hand, input)
+	var context := "video_flat" if host.video.geometry == 0 else "video_immersive"
+	var id := bindings.resolve(hand, input, context)
+	if id == "move_video" or (not id.is_empty() and not bindings.overrides.has(id)):
+		return false
+	if id.is_empty():
+		for entry in bindings.definitions():
+			if (
+				bindings.overrides.has(entry.id)
+				and bindings.applies(entry.scope, context)
+				and bindings.bind(hand, input) in entry.defaults
+			):
+				_claimed[hand + "/" + input] = true
+				return true
+		return false
+	_claimed[hand + "/" + input] = true
+	run_binding(id, hand)
+	return true
+
+
+func run_binding(id: String, hand: String) -> void:
+	var host := _host_ref.get_ref() as Node3D
+	var video: Node3D = host.video
+	var direction := (
+		-1
+		if (
+			id.ends_with("_down")
+			or id.ends_with("_out")
+			or id.ends_with("_previous")
+			or id.ends_with("_left")
+		)
+		else 1
+	)
+	match id:
+		"speed_hold":
+			var now := Time.get_ticks_msec()
+			if not video.speed_hold.active():
+				var held: Array = video.speed_hold.held_inputs(
+					controls.bindings.bindings(id), hand, controls.bindings.down[hand]
+				)
+				video.speed_hold.begin(
+					video, hand, held, video.speed_hold.load_rate(host.settings), now
+				)
+			video.speed_hold.refresh(hand, now)
+		"back10", "back20", "forward10", "forward20":
+			video.seek_relative(host.seek_step * (-1000 if id.begins_with("back") else 1000))
+		"volume_up", "volume_down":
+			video.set_volume(video.volume + direction * 5)
+			host._save_playback_adjustments()
+		"file_volume_up", "file_volume_down":
+			video.set_file_audio(video.gain_step + direction, video.quiet_boost)
+		"stereo_size_up", "stereo_size_down":
+			video.set_stereo_alignment("stereo_size", video.stereo_size + direction)
+			video.commit_stereo_view()
+		"zoom_in", "zoom_out":
+			video.zoom_view(direction * 0.05)
+			video.commit_immersive_adjustments()
+		"flat_zoom_in", "flat_zoom_out":
+			if not host.settings_controller.blocked("screen_scale"):
+				video.set_screen_scale(video.screen_scale * exp(direction * 0.05))
+				host.presentation_coordinator._save_screen()
+		"library_video":
+			host.presentation_coordinator._show_library_menu()
+		"reset_video":
+			host.presentation_coordinator._reset_picture()
+		"projection_video":
+			video.cycle_projection()
+		"subtitles":
+			host.presentation_coordinator._show_player_menu()
+			host.player_menu._toggle_popup("subtitles")
+		"turn_180_video":
+			video.turn_view(PI, 0)
+		"recenter_head":
+			host.input_source.recenter()
+		"follow_video":
+			host.presentation_coordinator._on_session_control("follow")
+		"grade_next", "grade_previous":
+			var presets: Array = video.ColorGrade.PRESETS
+			video.color_grade.select(
+				presets[posmod(presets.find(video.color_grade.preset) + direction, presets.size())]
+			)
+			video.preview_color_grade()
+			video.commit_color_grade()
+		"rotate_left", "rotate_right":
+			host._on_playback_adjustment("flat_quarter_turn", direction)
+		_:
+			host._on_menu_action(id)
+
+
+func _bound_axis(hand: String, axis: Vector2) -> bool:
+	var host := _host_ref.get_ref() as Node3D
+	if (
+		not host.video
+		or not host.video.get("speed_hold")
+		or host.video.local_uri.is_empty()
+		or host.input_source.active_menu()
+	):
+		return false
+	var bindings := controls.bindings
+	var both: bool = (
+		bindings.down[hand].has("grip_click") and bindings.down[hand].has("trigger_click")
+	)
+	var pushed: bool = host.video.speed_hold.pushed(hand, axis, both)
+	if axis.length() < 0.45:
+		_axis_down.erase(hand)
+		return false
+	var input := (
+		("stick_up" if axis.y > 0 else "stick_down")
+		if absf(axis.y) > absf(axis.x)
+		else ("stick_right" if axis.x > 0 else "stick_left")
+	)
+	var context := "video_flat" if host.video.geometry == 0 else "video_immersive"
+	var id := bindings.resolve(hand, input, context)
+	if id == "speed_hold":
+		if bindings.overrides.has(id) or pushed:
+			run_binding(id, hand)
+			return true
+	elif not id.is_empty() and bindings.overrides.has(id):
+		if _axis_down.get(hand) != input:
+			run_binding(id, hand)
+			_axis_down[hand] = input
+		return true
+	elif id.is_empty():
+		for entry in bindings.definitions():
+			if (
+				bindings.overrides.has(entry.id)
+				and bindings.applies(entry.scope, context)
+				and bindings.bind(hand, input) in entry.defaults
+			):
+				return true
+	return false
 
 
 ## Desktop and the explicit 2D diagnostic entry share the real 3D menu path.
@@ -86,6 +395,10 @@ func _preview_menu_input(event: InputEvent) -> bool:
 func _unhandled_input(event: InputEvent) -> void:
 	var host := _host_ref.get_ref() as Node3D
 	if not is_instance_valid(host):
+		return
+	if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+		if not _capture_source(controls.external.capture_source(event)):
+			_dispatch_external(controls.external.feed(event))
 		return
 	if _preview_menu_input(event):
 		return
@@ -175,6 +488,18 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and _volume_key_input(host, event):
 		return
+	if event is InputEventKey and not event.echo:
+		var source := "key:%d" % controls.external.key_code(event)
+		if event.pressed and _capture_source(source):
+			return
+		if (
+			not (host.display.preview and host.input_source.active_menu())
+			and not (OS.get_name() == "Android" and event.keycode == KEY_MEDIAPLAY)
+		):
+			var changes := controls.external.feed(event)
+			if not changes.is_empty():
+				_dispatch_external(changes, source)
+				return
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_TAB:
 			host.presentation_coordinator._toggle_player_menu()
@@ -225,6 +550,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 
 func _on_controller_release(action: String, hand: String = "") -> void:
+	if _bound_release(hand, action):
+		return
 	if action == "grip_click":
 		immersive_grips.erase(hand)
 	var host := _host_ref.get_ref() as Node3D
@@ -247,6 +574,17 @@ func _on_controller_release(action: String, hand: String = "") -> void:
 func _on_pointer_release(action: String, hand: String) -> void:
 	var host := _host_ref.get_ref() as Node3D
 	if not is_instance_valid(host):
+		return
+	if (
+		action == "trigger_click"
+		and host.video
+		and host.video.get("window")
+		and host.video.window.release(hand, host.presentation_coordinator._head_pose())
+	):
+		host.video.window.save(host.settings)
+		host.settings.save(host.settings_path)
+		host.video.window.draw_guide(host, {})
+		host.video.changed.emit()
 		return
 	if action == "grip_click" and _library_grab.get("hand", "") == hand:
 		if _library_grab.get("moved", false):
@@ -305,6 +643,8 @@ func _on_controller_button(action: String, hand: String = "") -> void:
 		return
 	if host.input_visuals:
 		host.input_visuals.controller_activity(hand)
+	if _bound_press(hand, action):
+		return
 	if action == "grip_click":
 		immersive_grips[hand] = true
 	_on_pointer_button(action, hand)
@@ -313,6 +653,20 @@ func _on_controller_button(action: String, hand: String = "") -> void:
 func _on_pointer_button(action: String, hand: String) -> void:
 	var host := _host_ref.get_ref() as Node3D
 	if not is_instance_valid(host):
+		return
+	if host.video and host.video.get("globe") and host.video.globe.active():
+		if action == "trigger_click":
+			host.presentation_coordinator._update_menu_pointer(hand, true)
+		elif action in ["by_button", "menu_button"]:
+			host.video.globe.request_exit()
+		return
+	if host.video and host.video.get("window") and host.video.window.drawing():
+		var draw_ray: Variant = host.input_source.ray(hand)
+		if action == "trigger_click" and draw_ray != null:
+			host.video.window.press(hand, draw_ray[0], draw_ray[1])
+		elif action in ["by_button", "menu_button"]:
+			host.video.window.cancel_draw()
+			host.presentation_coordinator._update_background()
 		return
 	if (
 		action == "trigger_click"
@@ -403,6 +757,13 @@ func _process_sticks(left: Vector2, right: Vector2, delta: float) -> void:
 			host.input_visuals.controller_activity("left_hand")
 		if right.length() >= 0.3:
 			host.input_visuals.controller_activity("right_hand")
+	if host.input_source.input_focused():
+		left = (left + controls.external.stick("left_hand")).limit_length()
+		right = (right + controls.external.stick("right_hand")).limit_length()
+		if _bound_axis("left_hand", left):
+			left = Vector2.ZERO
+		if _bound_axis("right_hand", right):
+			right = Vector2.ZERO
 	if _process_immersive(left, right, delta):
 		return
 	if not _library_grab.is_empty():
@@ -496,16 +857,26 @@ func _process_immersive(left: Vector2, right: Vector2, delta: float) -> bool:
 		if action.is_empty():
 			continue
 		var key: String = action.key
-		if key == "stereo_horizontal":
+		if host.settings_controller.space_guard.blocked(host.video.view_mode(), key, hand):
+			immersive.show_feedback(
+				key, float(host.video.get(key)), host.video.local_uri, Time.get_ticks_msec(), true
+			)
+			continue
+		if key in ["stereo_horizontal", "stereo_size"]:
+			var size_axis := key == "stereo_size"
 			if is_nan(immersive.alignment_value):
-				immersive.alignment_value = host.video.stereo_horizontal
+				immersive.alignment_value = host.video.get(key)
 			immersive.alignment_value = clampf(
 				(
 					immersive.alignment_value
-					+ float(action.amount) * immersive.ALIGNMENT_SPEED * minf(delta, 0.1)
+					+ (
+						float(action.amount)
+						* (immersive.SIZE_SPEED if size_axis else immersive.ALIGNMENT_SPEED)
+						* minf(delta, 0.1)
+					)
 				),
-				-10,
-				10
+				-50 if size_axis else -10,
+				50 if size_axis else 10
 			)
 			changed = host.video.set_stereo_alignment(key, immersive.alignment_value) or changed
 		else:
@@ -700,7 +1071,18 @@ func _dispatch_hand_input(inputs: Dictionary, _delta: float = 1.0 / 72.0) -> voi
 		return
 	if volume_controls:
 		return
-	if _handle_two_hand(host, inputs):
+	for hand in inputs.keys():
+		if hand_lock.consume(
+			hand,
+			hand_lock.Source.BARE,
+			inputs[hand].get("down", inputs[hand].get("pressed", false))
+		):
+			inputs = inputs.duplicate()
+			inputs.erase(hand)
+	if (
+		(not host.video or not host.settings_controller.screen_lock.locked(host.video.geometry))
+		and _handle_two_hand(host, inputs)
+	):
 		return
 	for hand in inputs:
 		if inputs[hand].get("pressed", false):
@@ -843,6 +1225,14 @@ func _on_input_session_changed() -> void:
 
 
 func _cancel_tracked_input(host: Node3D) -> void:
+	controls.external.release_all()
+	controls.bindings.reset_inputs()
+	_claimed.clear()
+	_axis_down.clear()
+	mouse.reset()
+	xr_mouse.reset()
+	if host.video and host.video.get("speed_hold"):
+		host.video.speed_hold.finish(host.video)
 	_finish_two_hand(host)
 	_await_pinch_release = false
 	host.trigger_taps.clear()
@@ -1073,6 +1463,16 @@ func _begin_grab(hand: String, action: String = "grip_click") -> void:
 	if not host.picture_pinch_allowed(hand):
 		return
 	if not _grab.is_empty():
+		return
+	if (
+		host.video
+		and (
+			host.settings_controller.screen_lock.guard("screen_move", hand, host.video.geometry)
+			or (host.video.get("space_lock") and host.video.space_lock.enabled)
+		)
+	):
+		if action == "trigger_click":
+			host.trigger_taps[hand] = {"uri": host.video.local_uri}
 		return
 	if host.view_follow.enabled and host.presentation_coordinator._head_pose() == null:
 		return

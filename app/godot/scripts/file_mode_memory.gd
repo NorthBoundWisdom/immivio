@@ -117,14 +117,24 @@ static func valid_mode(value: Variant) -> bool:
 		var turns: Variant = value.flat_quarter_turns
 		if not (turns is int or turns is float) or float(turns) not in [0.0, 1.0, 2.0, 3.0]:
 			return false
-	for key in ["subtitle_delay_ms", "audio_delay_ms"]:
+	if not preload("res://scripts/video_aspect.gd").valid(value):
+		return false
+	for flag in ["mirror_h", "mirror_v", "auto_crop", "auto_vertical"]:
+		if value.has(flag) and not value[flag] is bool:
+			return false
+	if (
+		value.has("video_trim")
+		and not preload("res://scripts/video_black_bars.gd").valid(value.video_trim)
+	):
+		return false
+	for key in ["subtitle_delay_ms", "secondary_delay_ms", "audio_delay_ms"]:
 		if (
 			value.has(key)
 			and (
 				not (value[key] is int or value[key] is float)
 				or not is_finite(float(value[key]))
 				or float(value[key]) != floorf(float(value[key]))
-				or absf(float(value[key])) > 10000
+				or absf(float(value[key])) > (10000 if key == "audio_delay_ms" else 60000)
 			)
 		):
 			return false
@@ -179,7 +189,20 @@ static func _recover_saved_value(value: Variant) -> Dictionary:
 		return clean_mode(value)
 	# Preserve the original projection and packing. Repair optional settings independently.
 	var mode := clean_mode(value)
+	if (
+		mode.has("video_trim")
+		and not preload("res://scripts/video_black_bars.gd").valid(mode.video_trim)
+	):
+		mode.erase("video_trim")
 	var defaults := {
+		"secondary_delay_ms": 0,
+		"stereo_size": 0,
+		"auto_vertical": false,
+		"mirror_h": false,
+		"mirror_v": false,
+		"auto_crop": false,
+		"video_aspect_factor": 1.0,
+		"video_aspect_preset": "original",
 		"viewing_eye": 0,
 		"stereo_horizontal": 0.0,
 		"stereo_vertical": 0.0,

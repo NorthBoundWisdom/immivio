@@ -19,6 +19,9 @@ var capabilities := {
 	"favorite_scope": "local",
 	"search": true
 }
+const Methods := preload("res://scripts/platform_methods.gd")
+const Gallery := preload("res://scripts/media_server_gallery.gd")
+var home := preload("res://scripts/media_server_home.gd").new()
 var home_data := {}
 var query := {"page": 1, "q": "", "all_tags": true}
 var servers: Array = []
@@ -96,7 +99,7 @@ func cancel() -> void:
 	for id in pending.keys():
 		if int(id) == queue_id:
 			continue
-		if menu.platform:
+		if Methods.supports(menu.platform, "media_server_cancel"):
 			menu.platform.media_server_cancel(int(id))
 		pending.erase(id)
 	busy = false
@@ -113,7 +116,10 @@ func load_servers() -> void:
 
 
 func request(action_name: String, extra: Dictionary = {}) -> int:
-	var background: bool = action_name == "cover" or bool(extra.get("queue_part_lookup", false))
+	var background: bool = (
+		action_name in ["cover", "home_latest", "home_resume"]
+		or bool(extra.get("queue_part_lookup", false))
+	)
 	if not menu.platform:
 		if not background:
 			menu.status = "Headset only"
@@ -122,7 +128,21 @@ func request(action_name: String, extra: Dictionary = {}) -> int:
 		"action": action_name, "server_id": str(server.get("id", "")), "generation": generation
 	}
 	body.merge(extra, true)
-	var id: int = menu.platform.media_server_request(JSON.stringify(body))
+	var method := "media_server_request"
+	if (
+		action_name in ["home", "home_latest", "home_resume"]
+		and Methods.supports(menu.platform, "media_server_home")
+	):
+		method = "media_server_home"
+	elif (
+		action_name == "browse"
+		and body.get("all_libraries", false)
+		and Methods.supports(menu.platform, "media_server_search_all")
+	):
+		method = "media_server_search_all"
+	if not Methods.supports(menu.platform, method):
+		return -1
+	var id: int = menu.platform.call(method, JSON.stringify(body))
 	if id > 0:
 		pending[id] = body
 		if not background:
@@ -156,7 +176,7 @@ func browse(reset: bool = true) -> void:
 	cancel()
 	if reset:
 		query.page = 1
-	query.library_id = library_id
+	query.library_id = "" if query.get("all_libraries", false) else library_id
 	view = "scenes"
 	entries = []
 	loaded_page = 0
@@ -215,6 +235,13 @@ func receive(id: int, payload: String) -> bool:
 		return true
 	if int(data.get("generation", -1)) != generation:
 		return true
+	if expected.action in ["home_latest", "home_resume"]:
+		if data.get("state") == "ready" and view in ["libraries", "home"]:
+			var field := "latest" if expected.action == "home_latest" else "resume"
+			home_data[field] = data.get(field, [])
+			home.update(home_data)
+			menu.refresh()
+		return true
 	if expected.action != "cover":
 		busy = false
 	if expected.get("part_playback", false) and int(_part_playback.get("id", -1)) == id:
@@ -241,6 +268,10 @@ func receive(id: int, payload: String) -> bool:
 		"home":
 			home_data = data
 			capabilities = data.get("capabilities", capabilities)
+			home.update(home_data)
+			for feature in ["home_latest", "home_resume"]:
+				if capabilities.get(feature, false) and not data.has(feature.trim_prefix("home_")):
+					request(feature)
 			library_id = str(data.get("library_id", ""))
 			if (
 				capabilities.get("home_layout", "") == "libraries"
@@ -256,6 +287,11 @@ func receive(id: int, payload: String) -> bool:
 			_append_unique(entries, home_data.get("recent", []))
 		"browse":
 			var incoming: Array = data.get("entries", [])
+			if expected.get("all_libraries", false):
+				var page_data := Gallery.search_page(expected, data, home_data.get("libraries", []))
+				incoming = page_data.cards.map(
+					func(card): return card.item.merged({"library_title": card.library})
+				)
 			var page := int(expected.get("page", 1))
 			if page == 1:
 				entries = []
@@ -527,7 +563,10 @@ func rows() -> Array[Dictionary]:
 				result.append(_node_row(item))
 		"scenes":
 			for item in entries:
-				result.append(_node_row(item))
+				var card := _node_row(item)
+				if query.get("all_libraries", false):
+					card.detail = str(item.get("library_title", ""))
+				result.append(card)
 		"libraries":
 			if server.get("provider") == "fnos":
 				for item in _resume_entries():
@@ -558,6 +597,12 @@ func rows() -> Array[Dictionary]:
 						"library": item
 					}
 				)
+			for group in home.latest():
+				for item in group.items:
+					var latest := _node_row(item)
+					latest.detail = I18n.t("Latest") + " · " + str(group.library.get("title", ""))
+					latest.stack_detail = true
+					result.append(latest)
 		"facets":
 			if kind in capabilities.get("unclassified", []):
 				result.append(
@@ -793,6 +838,7 @@ func choose(row: Dictionary) -> void:
 		if server.get("provider") == "fnos":
 			query.parent_type = row.container_node.get("type", "")
 			query.series_id = row.container_node.get("series_id", "")
+		query.erase("all_libraries")
 		query.parent_id = row.container_node.id
 		query.mode = "folders"
 		browse()
@@ -853,7 +899,7 @@ func choose(row: Dictionary) -> void:
 		)
 		var position := int(scene.get("position_ms", 0)) if not scene.has("source_id") else 0
 		_play(
-			scene,
+			scene.merged({"bookmark": true}, true) if row.has("marker") else scene,
 			int(row.marker.position_ms) if row.has("marker") else (position if position > 0 else -1)
 		)
 	elif row.has("favorite"):
@@ -1486,7 +1532,15 @@ func _keyboard_action(target: int) -> bool:
 					candidate_q = text
 					get_candidates()
 				else:
-					query.q = text
+					if (
+						server.get("provider") in ["emby", "jellyfin", "fnos"]
+						and not text.strip_edges().is_empty()
+					):
+						query = Gallery.search_query(text)
+						labels.clear()
+					else:
+						query.erase("all_libraries")
+						query.q = text
 					_leave_folder()
 					browse()
 	menu.refresh()
@@ -1620,6 +1674,8 @@ func draw() -> void:
 		if view in ["remove_servers", "confirm_remove"]
 		else str(server.get("name", I18n.t("Media servers")))
 	)
+	if view == "scenes" and query.get("all_libraries", false):
+		caption = I18n.t("All libraries") + " · " + str(query.q)
 	var heading: Label3D = menu._label(
 		menu._fit_title(caption, "", 0.77, 22),
 		Vector3(menu.CONTENT_LEFT + .12, menu.HEADER_Y, .004),

@@ -9,6 +9,9 @@ var fade: ColorRect
 var _opacity := 1.0
 var viewport: SubViewport
 var label: Label
+var backdrop := false
+var plate := ColorRect.new()
+var _outline := 8
 var _text := ""
 var _vertical := false
 var _size := 1.0
@@ -25,6 +28,9 @@ func _ready() -> void:
 	viewport.world_2d = World2D.new()
 	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(viewport)
+	plate.color = preload("res://scripts/subtitle_style.gd").BACKDROP_COLOR
+	plate.visible = false
+	viewport.add_child(plate)
 	label = Label.new()
 	label.position = Vector2(40, 40)
 	label.size = Vector2(PATCH_SIZE - 80, PATCH_SIZE - 80)
@@ -65,7 +71,9 @@ func update_patch(
 		clear(target)
 		return
 	if (
-		_text != caption.text
+		plate.visible != backdrop
+		or _outline != caption.outline_size
+		or _text != caption.text
 		or not is_equal_approx(_opacity, caption.modulate.a)
 		or _vertical != vertical
 		or not is_equal_approx(_size, text_size)
@@ -73,6 +81,7 @@ func update_patch(
 		or _edge != Color(caption.outline_modulate, 1.0)
 	):
 		_opacity = caption.modulate.a
+		_outline = caption.outline_size
 		fade.set_opacity(_opacity)
 		label.text = ""
 		if label.has_theme_constant_override("line_spacing"):
@@ -101,7 +110,9 @@ func update_patch(
 			label.position = Vector2(40, 40)
 			while true:
 				label.add_theme_font_size_override("font_size", pixels)
-				label.add_theme_constant_override("outline_size", maxi(2, roundi(pixels / 5.0)))
+				label.add_theme_constant_override(
+					"outline_size", maxi(2, roundi(pixels * _outline / maxf(1, 40 * _size)))
+				)
 				label.size = available
 				# Measure Label's real smart wrapping and theme line spacing. Font's
 				# default word-only breaks underestimate long unbroken translations.
@@ -125,6 +136,12 @@ func update_patch(
 			label.scale = Vector2.ONE * fit
 			label.position = (Vector2(PATCH_SIZE, PATCH_SIZE) - label.size * fit) / 2
 
+		plate.visible = backdrop
+		var band := minf(
+			PATCH_SIZE - 16, maxf(68 * _size, label.get_minimum_size().y * label.scale.y + 32)
+		)
+		plate.size = Vector2(band, PATCH_SIZE - 60) if vertical else Vector2(PATCH_SIZE - 60, band)
+		plate.position = (Vector2.ONE * PATCH_SIZE - plate.size) * 0.5
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	plane_pose = projection_plane(surface_pose, anchor, distance, viewer_position, world_scale)
 	target.set_shader_parameter("subtitle_world_to_patch", plane_pose.affine_inverse())

@@ -45,3 +45,7 @@ func composition_root() -> Node3D:
 
 func composition_visible() -> bool:
 	return visible
+
+
+func back() -> void:
+	exit_requested.emit()

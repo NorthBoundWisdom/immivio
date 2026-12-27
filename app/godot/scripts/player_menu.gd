@@ -1,5 +1,12 @@
 extends "res://scripts/ray_menu.gd"
 
+signal loop_requested(operation: String, payload: Dictionary, scope: String)
+var zero_parallax := false
+var toolbar := preload("res://scripts/toolbar_editor.gd").new()
+var seek_card := preload("res://scripts/seek_card.gd").new()
+var preview_provider: Callable
+var _preview_hand := ""
+const SHORTCUT := 900
 signal action_requested(operation: String)
 signal recent_requested
 signal popup_opened
@@ -77,6 +84,7 @@ const ALIGNMENT_HORIZONTAL := 485
 const ALIGNMENT_VERTICAL := 486
 const IPD_SETTINGS := 498
 const POPUP_TARGETS := {
+	808: "tools",
 	QUICK_SCREEN: "screen",
 	QUICK_SPEED: "speed",
 	QUICK_COLOR: "color",
@@ -336,6 +344,7 @@ func allows_playback_sticks() -> bool:
 
 
 func dismiss() -> void:
+	seek_card.hide()
 	_quick_open = ""
 	choices.reset()
 	bookmarks.reset()
@@ -729,6 +738,8 @@ func _draw_bar() -> void:
 		{"target": QUICK_COLOR, "icon": "adjust", "tip": "Color grading", "enabled": has_video},
 		{"target": IPD_SETTINGS, "icon": "eyes", "tip": "IPD", "enabled": _enabled("stereo_view")},
 	]
+	if has_video:
+		picture.append({"target": 808, "icon": "settings", "tip": "Playback", "enabled": true})
 	for side in [-1, 1]:
 		var group: Array = (playback if side < 0 else picture).filter(
 			func(item): return item.enabled
@@ -777,6 +788,8 @@ func _draw_bar() -> void:
 	if has_video:
 		var step := int(_state.get("seek_step", 10))
 		for spec in [[STEP_BACK, "−%d s" % step, -0.085], [STEP_FORWARD, "+%d s" % step, 0.085]]:
+			if toolbar.buttons != toolbar.DEFAULT:
+				break
 			_button(
 				int(spec[0]),
 				str(spec[1]),
@@ -792,6 +805,40 @@ func _draw_bar() -> void:
 			var chip_label: Label3D = chip.node.get_child(0)
 			chip_label.font_size = 15
 			chip_label.modulate = chip.foreground if _can_seek() else MUTED * Color(0.7, 0.7, 0.7)
+	if has_video and toolbar.buttons != toolbar.DEFAULT:
+		var width := minf(0.16, 1.08 / maxi(toolbar.buttons.size(), 1))
+		var icons := [
+			"−",
+			"+",
+			"|◀",
+			"▶|",
+			"◀",
+			"▶",
+			"M",
+			"A",
+			"CC",
+			"↔",
+			"K",
+			"L/R",
+			"×",
+			"★",
+			"↻",
+			"A",
+			"B",
+			"≡"
+		]
+		for i in toolbar.buttons.size():
+			var id: String = toolbar.buttons[i]
+			var label := I18n.t(toolbar.BUTTONS[id])
+			var x := (i - (toolbar.buttons.size() - 1) / 2.0) * width
+			_button(
+				SHORTCUT + i,
+				icons[toolbar.BUTTONS.keys().find(id)],
+				Vector2(x, -0.032),
+				Vector2(width - 0.008, 0.04),
+				true
+			)
+			_tips[SHORTCUT + i] = label
 	_seek_bar(BAR_SEEK_Y)
 	_place_device_status(Vector2(0, HEADER_Y))
 	bookmarks.draw(false, false)
@@ -965,6 +1012,26 @@ func cancel_pointer(hand: String) -> void:
 
 func update_pointer(hand: String, origin: Vector3, direction: Vector3, tracked: bool) -> void:
 	super(hand, origin, direction, tracked)
+	if (
+		visible
+		and tracked
+		and preview_provider.is_valid()
+		and _can_seek()
+		and (hand == _seek_hand or _hover.get(hand, -1) == SEEK)
+	):
+		var point: Variant = _plane_point(origin, direction)
+		if point != null:
+			var position_ms := _seek_at(point.x)
+			_preview_hand = hand
+			seek_card.show(
+				self,
+				preview_provider.call(position_ms),
+				position_ms,
+				int(_state.duration_ms),
+				_state.get("mirror_axes", Vector2i.ZERO)
+			)
+	elif hand == _preview_hand:
+		seek_card.hide()
 	choices.update(hand, origin, direction, tracked)
 	if not _slider_hidden.is_empty() and choices.capture.is_empty() and _adjust_hand.is_empty():
 		_show_slider_only()
@@ -1018,6 +1085,10 @@ func release_pointer(hand: String, _origin: Vector3, _direction: Vector3, _track
 func _transport_key() -> String:
 	return str(
 		[
+			toolbar.buttons,
+			_state.get("chapters", []),
+			_state.get("skip_marks", []),
+			_state.get("duration_ms", 0),
 			I18n.language,
 			_state.get("source_uri", ""),
 			_state.get("has_video", false),
@@ -1065,6 +1136,12 @@ func _clear_popups() -> void:
 func _bar_key() -> String:
 	return str(
 		[
+			toolbar.buttons,
+			_state.get("chapters", []),
+			_state.get("skip_marks", []),
+			_state.get("crop_mode", ""),
+			_state.get("sound_warning", false),
+			_state.get("playing", false) if _quick_open == "playback" else false,
 			_state.get("audio_available", false),
 			_state.get("seek_step", 10),
 			_state.get("has_previous_video", false),
@@ -1194,6 +1271,8 @@ func _on_choice_changed(key: String, value: Variant) -> void:
 				"playback_speed",
 				"subtitle_delay_ms",
 				"audio_delay_ms",
+				"secondary_delay_ms",
+				"stereo_size",
 				"stereo_horizontal",
 				"stereo_vertical",
 				"grade_preset"
@@ -1227,6 +1306,22 @@ func _seek_bar(y: float) -> void:
 	_duration = _label("", Vector3(BAR_SEEK_X + BAR_SEEK / 2 + 0.032, y, 0.004), 18)
 	_duration.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_duration.modulate = MUTED
+	var duration := int(_state.get("duration_ms", 0))
+	if duration > 0:
+		var prior := -INF
+		for item in _state.get("chapters", []) + _state.get("skip_marks", []):
+			var x := BAR_SEEK_X + BAR_SEEK * (float(item.position_ms) / duration - 0.5)
+			if (
+				int(item.position_ms) <= 0
+				or int(item.position_ms) >= duration
+				or absf(prior - x) < 0.004
+			):
+				continue
+			prior = x
+			var mark := _decoration(
+				Vector2(0.003, 0.015), Vector2(x, y), AMBER if item.has("skip") else TEXT
+			)
+			mark.material_override.render_priority = 14
 	_refresh_progress()
 	_volume_bar(y)
 
@@ -1382,6 +1477,13 @@ func _activate_hit(hit: Dictionary) -> void:
 
 
 func _activate(target: int) -> void:
+	if target >= SHORTCUT and target < SHORTCUT + toolbar.buttons.size():
+		var id: String = toolbar.buttons[target - SHORTCUT]
+		if id in ["chapters", "speed"]:
+			_toggle_popup(id)
+		else:
+			action_requested.emit(id)
+		return
 	if target == BROWSE:
 		recent_requested.emit()
 		return
@@ -1652,6 +1754,12 @@ func _refresh_status_label() -> void:
 
 
 func _status_text() -> String:
+	if _quick_open == "sync" and _state.get("sync_rejected", false):
+		return I18n.t("Delay unsupported by player")
+	if _state.get("sound_warning", false):
+		return I18n.t("No sound output")
+	if not str(_state.get("skip_notice", "")).is_empty():
+		return I18n.t(_state.skip_notice)
 	if not str(_state.get("loading_message", "")).is_empty():
 		return str(_state.loading_message)
 	if _state.get("subtitle_loading", false):
@@ -1785,6 +1893,9 @@ func _refresh_adjustments() -> void:
 		var fraction := clampf((value - row.span.x) / (row.span.y - row.span.x), 0, 1)
 		if row.key == "subtitle_distance":
 			fraction = SubtitleDepth.slider_fraction(value)
+		if Grade.DEFAULTS.has(row.key):
+			fraction = Grade.slider_fraction(row.key, value)
+			value = Grade.shown(row.key, value)
 		row.label.text = (
 			"%.1f m" % value
 			if distance
@@ -1840,6 +1951,8 @@ func _set_adjustment_at(x: float) -> void:
 		row.span.x,
 		row.span.y
 	)
+	if Grade.DEFAULTS.has(row.key):
+		value = Grade.slider_value(row.key, (x - 0.03) / 0.6)
 	if row.key == "subtitle_distance":
 		value = SubtitleDepth.slider_distance((x - 0.03) / 0.6)
 	if row.key == "screen_rotation" and absf(value) <= 1:

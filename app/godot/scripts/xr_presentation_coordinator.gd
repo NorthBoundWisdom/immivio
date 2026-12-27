@@ -419,6 +419,7 @@ func _place_menu(menu: Node3D) -> void:
 		host.player_menu.lift_panels = true
 		host.player_menu.panel_lift = PlayerMenu.BAR_SEEK_Y
 		host.player_menu.max_ray_metres = MediaSurface.DISTANCE_LIMITS.y + 1.0
+		menu.zero_parallax = false
 		var pose: Transform3D
 		var eye = host.eye()
 		if host.viewer().geometry == Geometry.Geometry.FLAT:
@@ -465,6 +466,12 @@ func _place_menu(menu: Node3D) -> void:
 		menu.global_transform = _window_pose(
 			pose * Transform3D(Basis.IDENTITY, Vector3(0, bar_offset, 0))
 		)
+		if menu == host.player_menu and host.video.geometry != 0 and head != null:
+			var depth := preload("res://scripts/playback_menu_depth.gd")
+			menu.zero_parallax = depth.zero_parallax(depth.load_mode(host.settings))
+			menu.global_transform = depth.place(
+				menu.global_transform, head, depth.load_mode(host.settings)
+			)
 		host.player_menu_anchor_key = _canvas_menu_anchor_key()
 		host.player_menu_anchor_eye = eye
 		if head != null:
@@ -841,6 +848,14 @@ func _menu_state() -> Dictionary:
 		"error_detail": host.video.playback_error_detail,
 		"error": host.playback_coordinator._menu_error()
 	}
+	result.merge(host.video.playback_options())
+	result.secondary_sync = preload("res://scripts/platform_methods.gd").supports(
+		host.video.platform, "set_mpv_sync_with_secondary"
+	)
+	result.edit_locked = host.settings_controller.screen_lock.locked()
+	result.viewing_lock = host.input_coordinator.hand_lock.locked
+	if host.player_menu and host.player_menu._quick_open == "info":
+		result.network = host.video.network_stats()
 	result.merge(host.video.bookmarks_snapshot())
 	return result
 
@@ -887,6 +902,10 @@ func _update_background(force_scenery: bool = false) -> void:
 	var wants_passthrough: bool = (
 		_person_passthrough()
 		or host.temporary_passthrough
+		or (
+			host.video
+			and (host.video.window.on() or host.video.globe.active() or host.video.chroma.wanted())
+		)
 		or host.background.choice == "passthrough"
 	)
 	host.display.set_scenery(

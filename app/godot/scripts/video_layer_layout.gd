@@ -62,6 +62,10 @@ static func compatible(video: Object, capabilities: Dictionary = {}) -> String:
 
 
 static func geometry_reason(video: Object) -> String:
+	if video.get("space_lock") and video.space_lock.enabled:
+		return "space lock needs shader"
+	if video.get("black_bars") and video.geometry == 0 and video.black_bars.wants_sample():
+		return "automatic crop needs shader"
 	# Packed alpha can only be sampled in the full-SBS fisheye layout. A force
 	# request can remain pending in VR180 without replacing the decoder Surface.
 	if (

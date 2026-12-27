@@ -86,10 +86,282 @@ func _button(
 	menu._control_button(target, menu.I18n.t(title), centre, width, enabled)
 
 
+const Style := preload("res://scripts/subtitle_style.gd")
+const Aspect := preload("res://scripts/video_aspect.gd")
+const Tools := ["playback", "picture", "passthrough", "appearance", "chapters", "repeat", "toolbar"]
+const Titles := [
+	"Playback", "Video mode", "Passthrough", "Subtitles", "Chapters", "Repeat", "Playback bar"
+]
+const TOOL_BASE := 810
+const ITEM := 830
+var page := 0
+var start_id := ""
+var loop_scope := ""
+var rows := []
+
+
+func _choice(
+	title: String, key: String, options: Array, y: float, initial: Variant = false
+) -> void:
+	_row(
+		title,
+		{
+			"key": key,
+			"value": menu._state.get("audio_track_id" if key == "audio_track" else key, initial),
+			"choices": options
+		},
+		y
+	)
+
+
+func _switch(title: String, key: String, y: float) -> void:
+	_choice(title, key, [{"value": false, "label": "Off"}, {"value": true, "label": "On"}], y)
+
+
+func _draw_tools(key: String) -> void:
+	var state: Dictionary = menu._state
+	var y := _panel(Titles[Tools.find(key)] if key in Tools else "Playback", 0.91)
+	if key != "tools":
+		_button(809, "Back", Vector2(-0.43, 0.35), 0.17)
+	match key:
+		"tools":
+			for i in Tools.size():
+				_button(TOOL_BASE + i, Titles[i], Vector2(0, y - i * 0.082), 0.84)
+			if state.get("sound_warning", false):
+				_button(819, "Continue without sound", Vector2(0, y - 0.59), 0.84)
+		"playback":
+			_choice("Audio", "audio_track", state.get("audio_options", []), y, -1)
+			_slider("Video volume", "gain_step", Vector3(-100, 100, 1), 0, "", y - 0.08, 0, true)
+			_switch("Boost quiet sounds", "quiet_boost", y - 0.16)
+			_switch(state.get("skip_label", "Skip in this video"), "skip_range", y - 0.24)
+			for i in 2:
+				var line := y - 0.32 - i * 0.14
+				_slider(
+					"Skip intro" if i == 0 else "Skip outro",
+					"skip_intro" if i == 0 else "skip_outro",
+					Vector3(0, 300, 1),
+					0,
+					" s",
+					line,
+					0
+				)
+				_button(
+					820 + i,
+					"Set here",
+					Vector2(0.26, line - 0.068),
+					0.36,
+					state.get("intro_here" if i == 0 else "outro_here", -1) >= 0
+				)
+			_button(
+				822,
+				"Previous frame",
+				Vector2(-0.25, y - 0.62),
+				0.45,
+				not state.get("playing", true)
+			)
+			_button(
+				823, "Next frame", Vector2(0.25, y - 0.62), 0.45, not state.get("playing", true)
+			)
+		"picture":
+			_switch("Flip horizontally", "mirror_h", y)
+			_switch("Flip vertically", "mirror_v", y - 0.08)
+			if int(state.get("geometry", 0)) == 0:
+				_choice(
+					"Per-eye aspect", "video_aspect_preset", Aspect.choices(), y - 0.16, "original"
+				)
+				_slider("Fine ratio", "video_aspect_factor", Aspect.LIMITS, 1, "×", y - 0.24, 3)
+				_choice(
+					"Crop black bars",
+					"crop_mode",
+					[
+						{"value": "off", "label": "Off"},
+						{"value": "auto", "label": "Auto"},
+						{"value": "manual", "label": "Manual"}
+					],
+					y - 0.32,
+					"off"
+				)
+				if state.get("crop_mode", "off") == "manual":
+					for i in 4:
+						_slider(
+							["Left", "Top", "Right", "Bottom"][i],
+							["crop_left", "crop_top", "crop_right", "crop_bottom"][i],
+							Vector3(0, 0.8, 0.001),
+							0,
+							"",
+							y - 0.4 - 0.075 * i,
+							3
+						)
+			else:
+				_switch("Space lock", "space_lock", y - 0.16)
+				_slider(
+					"Lock distance",
+					"lock_distance",
+					preload("res://scripts/space_lock_menu.gd").DISTANCE,
+					1,
+					" m",
+					y - 0.24,
+					2
+				)
+				_slider("Depth / zoom", "view_zoom", Vector3(-0.5, 3, 0.01), 0, "", y - 0.32, 2)
+			_switch("Lock hand gestures", "viewing_lock", y - 0.70)
+		"passthrough":
+			_switch("Chroma key", "chroma", y)
+			_choice(
+				"Key color",
+				"chroma_preset",
+				[{"value": "green", "label": "Green"}, {"value": "blue", "label": "Blue"}],
+				y - 0.08,
+				"green"
+			)
+			_slider(
+				"Similarity", "chroma_similarity", Vector3(0.05, 0.9, 0.005), 0.55, "", y - 0.16, 3
+			)
+			_slider(
+				"Smoothness", "chroma_smoothness", Vector3(0.01, 0.35, 0.005), 0.1, "", y - 0.24, 3
+			)
+			_slider("Despill", "chroma_despill", Vector3(0, 1, 0.005), 0.55, "", y - 0.32, 3)
+			_button(
+				824,
+				"Close window" if state.get("window", false) else "Window passthrough",
+				Vector2(0, y - 0.43),
+				0.74
+			)
+			_button(825, "Draw window", Vector2(0, y - 0.51), 0.74)
+			_button(
+				826,
+				"Temporary passthrough",
+				Vector2(0, y - 0.59),
+				0.74,
+				(
+					int(state.get("geometry", 0)) != 0
+					and not state.get("chroma", false)
+					and not state.get("packed_alpha", false)
+				)
+			)
+		"appearance":
+			var presets := []
+			for item in Style.PRESETS:
+				presets.append({"value": item.value, "label": item.hint})
+			_choice("Subtitle style", "subtitle_style", presets, y, Style.DEFAULT)
+			_switch("Text subtitle backdrop", "subtitle_backdrop", y - 0.09)
+			_choice("Bilingual lines", "subtitle_line", Style.LINE_CHOICES, y - 0.18, 0)
+			_row("Subtitle eye", SubtitleDepth.eye_row(state.get("subtitle_eye", 0)), y - 0.27)
+			_slider(
+				"Subtitle pop-out",
+				"subtitle_pop_out",
+				SubtitleDepth.POP_OUT_SPAN,
+				0,
+				"%",
+				y - 0.36,
+				0
+			)
+			_choice("PGS tint", "subtitle_tint", Style.PGS_PRESETS, y - 0.45, "original")
+		"chapters", "repeat", "toolbar":
+			if loop_scope != str(state.get("bookmark_scope", "")):
+				loop_scope = str(state.get("bookmark_scope", ""))
+				start_id = ""
+			if key == "chapters":
+				rows = preload("res://scripts/timeline_points.gd").chapter_rows(
+					state.get("chapters", []), state.get("position_ms", 0)
+				)
+			elif key == "repeat":
+				_button(827, "Add bookmark", Vector2(0, y), 0.65)
+				y -= 0.09
+				rows = menu.BookmarkMenu.loop_rows(state, start_id)
+			else:
+				rows = menu.toolbar.rows()
+			page = clampi(page, 0, maxi(0, (rows.size() - 1) / 6))
+			for index in range(page * 6, mini(page * 6 + 6, rows.size())):
+				var item: Dictionary = rows[index]
+				var label := str(item.label) if key == "chapters" else I18n.t(item.label)
+				if item.has("position_ms"):
+					label = menu._time(item.position_ms) + "   " + label
+				elif item.has("a_ms"):
+					label += "   " + menu._time(item.a_ms) + " – " + menu._time(item.b_ms)
+				var line := y - (index % 6) * 0.085
+				if key == "toolbar":
+					_button(
+						ITEM + index % 6,
+						("✓  " if item.value else "") + label,
+						Vector2(-0.1, line),
+						0.74
+					)
+					_button(
+						840 + index % 6, "↑", Vector2(0.35, line), 0.09, item.value and index > 0
+					)
+					_button(
+						850 + index % 6,
+						"↓",
+						Vector2(0.46, line),
+						0.09,
+						item.value and index + 1 < menu.toolbar.buttons.size()
+					)
+				else:
+					_button(
+						ITEM + index % 6,
+						menu._fit_title(label, "", 0.91, 16),
+						Vector2(0, line),
+						0.98
+					)
+			_button(828, "‹", Vector2(0.24, 0.35), 0.13, page > 0)
+			_button(829, "›", Vector2(0.40, 0.35), 0.13, (page + 1) * 6 < rows.size())
+
+
+func _tool_action(target: int, key: String) -> bool:
+	if target == 809 or (target >= TOOL_BASE and target < TOOL_BASE + Tools.size()):
+		page = 0
+		start_id = ""
+		menu._toggle_popup("tools" if target == 809 else Tools[target - TOOL_BASE])
+	elif target >= 819 and target <= 827:
+		menu.action_requested.emit(
+			[
+				"silent",
+				"here_intro",
+				"here_outro",
+				"frame_back",
+				"frame_forward",
+				"window",
+				"draw_window",
+				"globe",
+				"add_bookmark"
+			][target - 819]
+		)
+	elif target == 828 or target == 829:
+		page += 1 if target == 829 else -1
+	elif target >= ITEM and target < 856:
+		var index := page * 6 + (target - ITEM) % 10
+		if index >= rows.size():
+			return true
+		var item: Dictionary = rows[index]
+		if key == "toolbar":
+			if target < 840:
+				menu.toolbar.include_button(item.key, not item.value)
+			else:
+				menu.toolbar.move(item.key, index + (-1 if target < 850 else 1))
+			menu.setting_requested.emit("toolbar", menu.toolbar.buttons.duplicate())
+		elif key == "chapters":
+			menu.seek_requested.emit(item.position_ms)
+		elif item.operation == "select_a":
+			start_id = item.payload.a
+			page = 0
+		else:
+			start_id = ""
+			menu.loop_requested.emit(item.operation, item.payload, item.scope)
+	else:
+		return false
+	menu.refresh()
+	return true
+
+
 func draw(key: String) -> void:
+	if key == "tools" or key in Tools:
+		_draw_tools(key)
+		menu.choices.finish()
+		return
 	match key:
 		"screen":
-			var y := _panel("Screen layout", 0.94)
+			var y := _panel("Screen layout", 1.0)
 			var presets: Array = []
 			for item in preload("res://scripts/screen_presets.gd").ITEMS:
 				presets.append({"value": item.id, "label": item.title, "hint": item.detail})
@@ -135,6 +407,7 @@ func draw(key: String) -> void:
 			_button(ROTATE_RIGHT, "Rotate 90° right", Vector2(0.26, rotation_y), 0.48)
 			_button(SCREEN_SAVE_DEFAULT, "Save as default", Vector2(-0.26, tools_y), 0.48)
 			_button(SCREEN_GRID, "Positioning grid", Vector2(0.26, tools_y), 0.48)
+			_switch("Lock screen edits", "edit_locked", y - 0.77)
 		"speed":
 			var y := _panel("Playback speed", 0.33)
 			_slider("Playback speed", "playback_speed", Vector3(0.25, 3, 0.05), 1, "×", y, 2)
@@ -163,28 +436,39 @@ func draw(key: String) -> void:
 				not is_equal_approx(float(menu._state.get("playback_speed", 1)), 1)
 			)
 		"sync":
-			var y := _panel("Synchronization", 0.40)
+			var y := _panel("Synchronization", 0.50)
 			_slider(
 				"Subtitle delay",
 				"subtitle_delay_ms",
-				Vector3(-10000, 10000, 50),
+				Vector3(-60000, 60000, 100),
 				0,
 				" ms",
 				y,
 				0,
 				true
 			)
+			if menu._state.get("secondary_sync", false):
+				_slider(
+					"Secondary delay",
+					"secondary_delay_ms",
+					Vector3(-60000, 60000, 100),
+					0,
+					" ms",
+					y - 0.085,
+					0,
+					true
+				)
 			_slider(
 				"Audio delay",
 				"audio_delay_ms",
 				Vector3(-10000, 10000, 50),
 				0,
 				" ms",
-				y - 0.085,
+				y - 0.17,
 				0,
 				true
 			)
-			menu._label(menu.I18n.t("Positive: later · Negative: earlier"), Vector3(0, y - 0.155, 0.004), 14).modulate = (
+			menu._label(menu.I18n.t("Positive: later · Negative: earlier"), Vector3(0, y - 0.24, 0.004), 14).modulate = (
 				menu.MUTED
 			)
 			_button(
@@ -211,7 +495,7 @@ func draw(key: String) -> void:
 				and int(menu._state.get("geometry", 0)) != 0
 				and int(menu._state.get("viewing_eye", 0)) == 0
 			)
-			var y := _panel("IPD", 0.70 if focus else (0.49 if stereo else 0.23))
+			var y := _panel("IPD", 0.89 if focus else (0.49 if stereo else 0.23))
 			if stereo:
 				var modes: Array = []
 				for i in menu.StereoView.MODES.size():
@@ -293,6 +577,19 @@ func draw(key: String) -> void:
 								" m",
 								y - 0.395
 							)
+						if int(menu._state.get("geometry", 0)) in [1, 2]:
+							_slider(
+								"Stereo size",
+								"stereo_size",
+								menu.StereoView.SIZE,
+								0,
+								"",
+								y - 0.48,
+								0,
+								true
+							)
+						if int(menu._state.get("geometry", 0)) == 1:
+							_switch("Auto vertical alignment", "auto_vertical", y - 0.56)
 					_button(menu.ALIGNMENT_RESET, "Reset alignment", Vector2(0, 0.335), 0.45)
 				else:
 					menu._label(menu.I18n.t("Same view in both eyes"), Vector3(0, y - 0.18, 0.004), 17).modulate = (
@@ -375,7 +672,7 @@ func draw(key: String) -> void:
 				menu._state.get("has_file_color_grade", false)
 			)
 		"info":
-			var y := _panel("Info", 0.47)
+			var y := _panel("Info", 0.60)
 			menu._info = menu._label(info_text(), Vector3(-0.49, y + 0.025, 0.004), 16)
 			menu._info.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 			menu._info.vertical_alignment = VERTICAL_ALIGNMENT_TOP
@@ -401,6 +698,22 @@ func info_text() -> String:
 		if not detail.is_empty():
 			lines.append(detail)
 		return "\n".join(lines)
+	var stats: Dictionary = menu._state.get("network", {})
+	if not stats.is_empty():
+		lines.append(
+			(
+				I18n.t("Read speed")
+				+ "  %.2f MiB/s" % (float(stats.get("read_bytes_per_second", 0)) / 1048576.0)
+			)
+		)
+		var buffer: Variant = stats.get("buffer", {})
+		var amount := float(buffer.get("cached_bytes", 0)) if buffer is Dictionary else 0.0
+		lines.append(
+			(
+				I18n.t("Buffer")
+				+ "  %.1f / %d MiB" % [amount / 1048576.0, int(stats.get("network_cache_mib", 0))]
+			)
+		)
 	for line in menu._info_text().split("\n"):
 		lines.append(menu._fit_title(line, "", 1.0, 16))
 	return "\n".join(lines)
@@ -443,6 +756,8 @@ func _grade_page_needs_reset() -> bool:
 
 func action(target: int) -> bool:
 	var key: String = menu._quick_open
+	if _tool_action(target, key):
+		return true
 	var adjustment := ""
 	var value: Variant = 0.0
 	if key == "screen" and target in [SCREEN_SAVE_DEFAULT, SCREEN_GRID]:

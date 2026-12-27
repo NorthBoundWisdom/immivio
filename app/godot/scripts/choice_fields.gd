@@ -301,6 +301,11 @@ func _slider(parent: Node3D, row: Dictionary, centre: Vector2, width: float, hei
 	_refresh_slider(target, value)
 
 
+const Grade := preload("res://scripts/color_grade.gd")
+const Timing := preload("res://scripts/file_subtitle_timing.gd")
+const Aspect := preload("res://scripts/video_aspect.gd")
+
+
 func _refresh_slider(target: int, value: float) -> void:
 	if not sliders.has(target):
 		return
@@ -310,6 +315,13 @@ func _refresh_slider(target: int, value: float) -> void:
 		if slider.get("logarithmic", false)
 		else clampf(inverse_lerp(slider.span.x, slider.span.y, value), 0, 1)
 	)
+	var key := str(targets[target].key)
+	if Grade.DEFAULTS.has(key):
+		fraction = Grade.slider_fraction(key, value)
+	elif key.ends_with("_delay_ms"):
+		fraction = Timing.fraction(value / 1000.0, slider.span.y / 1000.0)
+	elif key == "video_aspect_factor":
+		fraction = Aspect.slider_fraction(value)
 	slider.fill.visible = fraction > 0
 	slider.fill.mesh.size.x = maxf(0.001, fraction * slider.width)
 	slider.fill.position.x = slider.left + fraction * slider.width / 2
@@ -332,6 +344,11 @@ func _refresh_slider(target: int, value: float) -> void:
 	if int(slider.precision) >= 0:
 		var format := ("%+" if slider.signed else "%") + "." + str(slider.precision) + "f"
 		slider.label.text = (format % value) + slider.unit
+	if Grade.DEFAULTS.has(key):
+		slider.label.text = (
+			(("%." + str(maxi(0, int(slider.precision))) + "f") % Grade.shown(key, value))
+			+ slider.unit
+		)
 	if slider.has("reset"):
 		slider.reset.enabled = opened.is_empty() and not same(value, slider.reset_value)
 		slider.reset.node.get_child(1).material_override.albedo_color = (
@@ -347,6 +364,13 @@ func _preview_slider(point: Vector3) -> void:
 		if capture.item.get("logarithmic", false)
 		else clampf(snappedf(lerpf(span.x, span.y, fraction), span.z), span.x, span.y)
 	)
+	var key := str(capture.item.key)
+	if Grade.DEFAULTS.has(key):
+		value = Grade.slider_value(key, fraction)
+	elif key.ends_with("_delay_ms"):
+		value = Timing.seconds(fraction, span.y / 1000.0) * 1000.0
+	elif key == "video_aspect_factor":
+		value = Aspect.slider_value(fraction)
 	if capture.has("value") and is_equal_approx(capture.value, value):
 		return
 	capture.value = value

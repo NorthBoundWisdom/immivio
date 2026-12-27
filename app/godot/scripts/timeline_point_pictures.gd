@@ -84,12 +84,17 @@ func preview(uri: String, position_ms: int, part: Dictionary = {}) -> Texture2D:
 		if position_ms >= int(frame.start_ms) and position_ms < int(frame.end_ms):
 			_last_frame = frame.texture
 			return _last_frame
-	if _pending <= 0 and _connect():
+	if _pending <= 0 and _connect(true):
 		_generation += 1
 		_pending_key = "preview:" + uri
 		_pending_eye = part
 		_pending = int(
-			platform.media_server_request(
+			platform.call(
+				(
+					"media_server_preview"
+					if Methods.supports(platform, "media_server_preview")
+					else "media_server_request"
+				),
 				JSON.stringify(
 					{
 						"action": "preview",
@@ -139,8 +144,11 @@ static func _item(uri: String) -> Dictionary:
 	return {"server_id": parts[0], "scene_id": parts[2], "source_id": source}
 
 
-func _connect() -> bool:
-	if not Methods.supports(platform, "media_server_request"):
+func _connect(preview_request := false) -> bool:
+	if (
+		not Methods.supports(platform, "media_server_request")
+		and not (preview_request and Methods.supports(platform, "media_server_preview"))
+	):
 		return false
 	if _connected != platform:
 		if is_instance_valid(_connected) and _connected.is_connected("media_list", _receive):
