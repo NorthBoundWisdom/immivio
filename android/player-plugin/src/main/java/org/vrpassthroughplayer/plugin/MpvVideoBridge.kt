@@ -577,12 +577,7 @@ internal class MpvVideoBridge(
         }
 
     fun setSync(id: Int, subtitleMs: Int, audioMs: Int, secondaryMs: Int? = null): Boolean {
-        if (
-            subtitleMs !in -10000..10000 ||
-                audioMs !in -10000..10000 ||
-                (secondaryMs != null && secondaryMs !in -10000..10000)
-        )
-            return false
+        if (!validSyncDelays(subtitleMs, audioMs, secondaryMs)) return false
         val session = sessions[id] ?: return false
         synchronized(session.host) {
             if (!active(session) || session.host.closing) return false
@@ -1894,6 +1889,13 @@ internal class MpvVideoBridge(
     }
 
     companion object {
+        private val subtitleDelayRangeMs = -60_000..60_000
+
+        internal fun validSyncDelays(subtitleMs: Int, audioMs: Int, secondaryMs: Int?) =
+            subtitleMs in subtitleDelayRangeMs &&
+                audioMs in -10_000..10_000 &&
+                (secondaryMs == null || secondaryMs in subtitleDelayRangeMs)
+
         internal inline fun dispatchFrameStep(
             handle: Long,
             playing: Boolean,

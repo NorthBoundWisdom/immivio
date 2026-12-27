@@ -2664,8 +2664,11 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_org_vrpassthroughplayer_plugin_MpvSourceNative_setSyncWithSecondary(
     JNIEnv *env, jclass, jlong handle, jint subtitle_ms, jint audio_ms, jint secondary_ms) {
   try {
-    if (secondary_ms < -10000 || secondary_ms > 10000 || subtitle_ms < -10000 ||
-        subtitle_ms > 10000 || audio_ms < -10000 || audio_ms > 10000)
+    constexpr int subtitle_limit_ms = 60000;
+    constexpr int audio_limit_ms = 10000;
+    if (secondary_ms < -subtitle_limit_ms || secondary_ms > subtitle_limit_ms ||
+        subtitle_ms < -subtitle_limit_ms || subtitle_ms > subtitle_limit_ms ||
+        audio_ms < -audio_limit_ms || audio_ms > audio_limit_ms)
       return 0;
     auto source = find(handle);
     std::lock_guard<std::mutex> lock(source->commands_mutex);

@@ -11,6 +11,17 @@ import org.vrpassthroughplayer.plugin.MediaServerClientTest.Reply
 
 class BridgeWiringTest {
     @Test
+    fun syncAllowsSixtySecondsForEachSubtitleAndTenForAudio() {
+        for (sign in listOf(-1, 1)) {
+            assertTrue(MpvVideoBridge.validSyncDelays(sign * 60_000, sign * 10_000, null))
+            assertTrue(MpvVideoBridge.validSyncDelays(sign * 60_000, 0, -sign * 60_000))
+            assertFalse(MpvVideoBridge.validSyncDelays(sign * 60_001, 0, null))
+            assertFalse(MpvVideoBridge.validSyncDelays(0, 0, sign * 60_001))
+            assertFalse(MpvVideoBridge.validSyncDelays(0, sign * 10_001, 0))
+        }
+    }
+
+    @Test
     fun frameStepForwardsBothDirectionsOnlyForPausedSources() {
         val calls = mutableListOf<Pair<Long, Boolean>>()
         val step = { handle: Long, forward: Boolean -> calls.add(handle to forward) }
