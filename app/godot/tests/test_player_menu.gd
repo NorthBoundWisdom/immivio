@@ -702,8 +702,11 @@ func _run() -> void:
 	var footer: Dictionary = menu.controls_snapshot().filter(func(b): return b.target == Menu.SUBTITLE_DOWN)[0]
 	var last_row: Dictionary = menu.controls_snapshot().filter(func(b): return b.target == Menu.SUBTITLE_ROW + Menu.SUBTITLE_ROWS)[0]
 	check(
-		footer.rect.end.y < last_row.rect.position.y and footer.rect.position.y > 0.255,
-		"Long subtitle list scroll arrows sit below tracks and above floating actions"
+		(
+			footer.rect.position.x > last_row.rect.end.x
+			and is_equal_approx(footer.rect.get_center().y, last_row.rect.get_center().y)
+		),
+		"Long subtitle list down arrow sits beside the last track"
 	)
 	var subtitle_calls := host.calls.size()
 	menu.stick_scroll(-1, 0.5)
@@ -860,15 +863,19 @@ func _run() -> void:
 	check(not shown.call(108), "Recenter is reserved for Home and no longer occupies the toolbar")
 	var layout_calls := host.calls.size()
 	check(
-		click(menu, 110) and menu._subtitle_open and menu.choices.sliders.size() == 4,
-		"VR CC popup includes distance, angle and size sliders"
+		(
+			click(menu, 110)
+			and click(menu, Menu.PlaybackPopups.tab_target("caption_depth"))
+			and menu.choices.sliders.size() == 2
+		),
+		"VR CC popup includes distance and angle sliders"
 	)
 	check(
 		(
 			choose_setting(menu, "subtitle_position", -60)
 			and video.subtitle_position == -60
 			and main.settings.get_value("subtitles", "elevation_degrees") == -60
-			and menu._subtitle_open
+			and menu.popup_snapshot().quick_open == "caption_depth"
 		),
 		"CC angle applies and persists while keeping the popup open"
 	)
@@ -876,7 +883,7 @@ func _run() -> void:
 		(
 			choose_setting(menu, "subtitle_distance", 2.0)
 			and is_equal_approx(video.subtitle_distance, 2.0)
-			and menu._subtitle_open
+			and menu.popup_snapshot().quick_open == "caption_depth"
 		),
 		"CC distance slider applies without closing subtitle controls"
 	)
@@ -886,7 +893,7 @@ func _run() -> void:
 			and video.subtitle_direction == 1
 			and main.settings.get_value("subtitles", "direction") == 1
 			and main._library_settings().subtitle_direction == 1
-			and menu._subtitle_open
+			and menu.popup_snapshot().quick_open == "caption_depth"
 		),
 		"Vertical direction persists and is shared with global settings"
 	)
@@ -917,7 +924,7 @@ func _run() -> void:
 				is_equal_approx(slider.knob.position.x, slider.left + slider.width / 2),
 				"External position changes refresh the CC centre knob"
 			)
-	check(click(menu, 110), "Close CC to return to transport")
+	check(click(menu, Menu.QUICK_CLOSE), "Close CC to return to transport")
 	# Lock: a lit tile pressed again locks projection and layout, both marked; again unlocks.
 	var locks := func() -> int:
 		var count := 0

@@ -226,6 +226,7 @@ func _run() -> void:
 	video.subtitle_size = 1.5
 	video.subtitle_flat_position = 0.25
 	menu.test_activate(110)
+	menu.test_activate(Menu.PlaybackPopups.tab_target("appearance"))
 	tap(menu, reset_target(menu, "subtitle_size"))
 	check(
 		video.subtitle_size == 1.0 and video.subtitle_flat_position == 0.25,
@@ -235,6 +236,7 @@ func _run() -> void:
 	video.subtitle_distance = 8
 	video.subtitle_position = 20
 	menu.refresh()
+	menu.test_activate(Menu.PlaybackPopups.tab_target("caption_depth"))
 	tap(menu, reset_target(menu, "subtitle_distance"))
 	check(
 		video.subtitle_distance == 5 and video.subtitle_position == 20,

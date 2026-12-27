@@ -2468,7 +2468,7 @@ func _draw_scrollbar(span: Vector2) -> void:
 	_bar_thumb.material_override.render_priority = 13
 
 
-## Settings rows share one grid: the title (and an optional muted hint) on the left, the
+## Settings rows share one grid: the title on the left, the
 ## control in a fixed right column, so every page lines up the same way.
 const SETTING_TITLE_X := -0.55
 const SETTING_TITLE_WIDTH := 0.43
@@ -2480,17 +2480,12 @@ const SETTING_CARD_GAP := 0.012
 
 func _setting_field(target: int, row: Dictionary, centre: Vector2) -> void:
 	choices.field(
-		_setting_heading(target, row, centre, str(row.get("hint", ""))),
-		row,
-		Vector2(SETTING_FIELD_X, 0),
-		SETTING_FIELD_WIDTH
+		_setting_heading(target, row, centre), row, Vector2(SETTING_FIELD_X, 0), SETTING_FIELD_WIDTH
 	)
 
 
 ## The row's title as an inert, transparent row; the controls are separate targets.
-func _setting_heading(
-	target: int, row: Dictionary, centre: Vector2, hint: String
-) -> MeshInstance3D:
+func _setting_heading(target: int, row: Dictionary, centre: Vector2) -> MeshInstance3D:
 	_row_button(target, str(row.title), "", "", centre, false)
 	var button: Dictionary = _buttons.back()
 	button.enabled = false
@@ -2509,24 +2504,15 @@ func _setting_heading(
 	card.material_override.set_shader_parameter("rim_light", 0.06)
 	node.add_child(card)
 	var title: Label3D = node.get_child(0)
-	title.position = Vector3(SETTING_TITLE_X, 0.014 if not hint.is_empty() else 0, 0.004)
+	title.position = Vector3(SETTING_TITLE_X, 0, 0.004)
 	title.font_size = 19
 	title.text = _fit_title(str(row.title), "", SETTING_TITLE_WIDTH, 19)
-	if not hint.is_empty():
-		var label := _label(
-			_fit_title(I18n.t(hint), "", SETTING_TITLE_WIDTH, 14),
-			Vector3(SETTING_TITLE_X, -0.022, 0.004),
-			14,
-			node
-		)
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-		label.modulate = MUTED
 	return node
 
 
 ## One-button action (clear cache): right-aligned in the control column; pressing it chooses the row.
 func _setting_action(target: int, row: Dictionary, centre: Vector2) -> void:
-	_setting_heading(target, row, centre, str(row.get("detail", "")))
+	_setting_heading(target, row, centre)
 	var right := centre.x + SETTING_FIELD_X + SETTING_FIELD_WIDTH * .5
 	_control_button(
 		target,

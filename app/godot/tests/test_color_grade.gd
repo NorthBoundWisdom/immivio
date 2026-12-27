@@ -190,8 +190,7 @@ func _run() -> void:
 	root.add_child(menu)
 	menu.toggle()
 	menu.section = 0
-	menu._subtitle_open = true
-	menu.refresh()
+	menu.test_activate(Menu.PlaybackPopups.tab_target("caption_depth"))
 	check(
 		menu.choices.targets.values().any(
 			func(item): return item.get("key") == "subtitle_distance"

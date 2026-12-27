@@ -241,6 +241,9 @@ func _run() -> void:
 	)
 	for i in row_controls.size():
 		var r: Rect2 = row_controls[i].rect
+		if row_controls[i].target == Menu.VOLUME_MUTE:
+			check(minf(r.size.x, r.size.y) >= 0.050, "Mute diameter is at least 0.050")
+			check(r.position.x > Menu.BAR_DIVIDER_X + 0.001, "Mute clears the divider")
 		check(
 			backdrop_rect.encloses(r),
 			"Progress-row control %d fits completely inside backdrop" % row_controls[i].target

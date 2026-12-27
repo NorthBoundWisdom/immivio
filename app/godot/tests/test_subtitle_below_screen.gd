@@ -230,6 +230,7 @@ func _run() -> void:
 	root.add_child(menu)
 	menu.toggle()
 	menu.test_activate(110)
+	menu.test_activate(Menu.PlaybackPopups.tab_target("caption_depth"))
 	check(
 		not menu.choices.targets.values().any(
 			func(item): return item.get("key", "") == "subtitle_flat_position"
@@ -276,11 +277,10 @@ func _run() -> void:
 		"Immersive UI disables the toggle"
 	)
 	check(
-		(
-			menu.playback_popups.subtitle_controls().back().field.hint
-			== "Available for flat video only"
+		menu.choices.targets.values().any(
+			func(item): return item.get("key") == "subtitle_distance"
 		),
-		"Immersive control explains its scope"
+		"Immersive layout offers distance"
 	)
 	menu.free()
 	video.free()

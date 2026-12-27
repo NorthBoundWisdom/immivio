@@ -47,8 +47,9 @@ const LENS_FOVS := [180, 190, 200, 220]
 const BAR_SEEK := 0.56
 const BAR_SEEK_X := -0.14
 const BAR_SEEK_Y := -0.075
-const BAR_VOLUME_X := 0.408
-const BAR_VOLUME_WIDTH := 0.136
+const BAR_DIVIDER_X := 0.262
+const BAR_VOLUME_X := 0.414
+const BAR_VOLUME_WIDTH := 0.128
 const HEADER_Y := 0.13
 const BAR_WIDTH := 1.16  # transport backdrop; the playback library aligns with it
 const HEADER_CLOSE_SIZE := DeviceStatus.HEIGHT
@@ -191,22 +192,8 @@ var _subtitle_ids: Dictionary = {}
 
 
 func capture_envelope() -> Rect2:
-	# Reserve every popup before its first frame, including either subtitle target.
-	# The unused space below the timeline is kept small to preserve texture detail.
-	var tracks := playback_popups.subtitle_tracks().size()
-	var rows := 9 if playback_popups.immersive_subtitles() else 6
-	var top := maxf(
-		1.20,
-		(
-			0.285
-			+ 0.26
-			+ (1 + mini(tracks, SUBTITLE_ROWS)) * 0.075
-			+ rows * 0.10
-			+ 0.18
-			+ (0.06 if tracks > SUBTITLE_ROWS else 0.0)
-		)
-	)
-	return Rect2(-.82, -.24, 1.64, top + .24).merge(_switcher_envelope())
+	# View reaches 1.145. Keep the capture stable across tabs and track changes.
+	return Rect2(-.82, -.24, 1.64, 1.44).merge(_switcher_envelope())
 
 
 const LibraryMenu := preload("res://scripts/library_menu.gd")
@@ -1287,9 +1274,9 @@ func _seek_bar(y: float) -> void:
 
 
 func _volume_bar(y: float) -> void:
-	var divider := _decoration(Vector2(0.002, 0.026), Vector2(0.270, y), DIVIDER)
+	var divider := _decoration(Vector2(0.002, 0.026), Vector2(BAR_DIVIDER_X, y), DIVIDER)
 	divider.material_override.set_shader_parameter("corner_radius", 0.001)
-	_glyph(VOLUME_MUTE, "sound", Vector2(0.300, y), 0.040, true, I18n.t("Mute"))
+	_glyph(VOLUME_MUTE, "sound", Vector2(0.296, y), 0.052, true, I18n.t("Mute"))
 	_volume_mute_button = _buttons.back()
 	_volume_mute_button["tip_below"] = true
 	_button(
@@ -1322,7 +1309,7 @@ func _volume_bar(y: float) -> void:
 	_volume_knob.material_override.set_shader_parameter("border_color", ACCENT)
 	_volume_knob.material_override.set_shader_parameter("rim_light", 0.12)
 	_volume_knob.material_override.render_priority = 14
-	_button(VOLUME_RESET, "100%", Vector2(0.525, y), Vector2(0.064, 0.038), true)
+	_button(VOLUME_RESET, "100%", Vector2(0.530, y), Vector2(0.064, 0.038), true)
 	_volume_reset_button = _buttons.back()
 	_volume_reset_button.base_color = Color(TILE, 0.0)
 	_volume_reset_button.node.material_override.set_shader_parameter("corner_radius", 0.019)
@@ -1411,7 +1398,15 @@ func _refresh_progress() -> void:
 	_thumb.position.x = left + BAR_SEEK * fraction
 	_thumb.visible = _can_seek()
 	_elapsed.text = _time(position)
-	_duration.text = _time(duration) if duration > 0 else "--:--"
+	var duration_text := _time(duration) if duration > 0 else "--:--"
+	if _duration.text != duration_text:
+		_duration.text = duration_text
+		var width := (
+			ui_font()
+			. get_string_size(duration_text, HORIZONTAL_ALIGNMENT_LEFT, -1, _duration.font_size)
+			. x
+		)
+		_duration.pixel_size = minf(0.0012, (BAR_DIVIDER_X - 0.006 - _duration.position.x) / width)
 
 
 func _time(milliseconds: int) -> String:

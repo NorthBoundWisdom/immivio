@@ -244,11 +244,6 @@ func _slider(parent: Node3D, row: Dictionary, centre: Vector2, width: float, hei
 		)
 		tick.material_override.set_shader_parameter("corner_radius", 0.0015)
 		node.add_child(tick)
-		var middle: Label3D = menu._label(
-			menu.I18n.t("Middle"), Vector3(left + rail_width / 2, 0.023, 0.006), 12, node
-		)
-		middle.modulate = menu.MUTED
-		middle.render_priority = 16
 	var knob: MeshInstance3D = menu._quad(
 		Vector2(0.024, 0.024), Vector3(left, y, 0.006), Color(0.97, 0.99, 0.98), 17
 	)

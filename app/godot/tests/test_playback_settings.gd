@@ -178,13 +178,22 @@ func _run() -> void:
 	click(menu, 110)
 	check(
 		(
-			menu.choices.sliders.size() == 3
-			and menu.text_snapshot().contains(
+			menu.choices.sliders.is_empty()
+			and not menu.choices.targets.values().any(
+				func(item): return item.get("key") == "subtitle_target"
+			)
+			and not menu.text_snapshot().contains(
 				"Matching subtitles load automatically; choose other files manually."
 			)
 		),
-		"CC retains size, position and external-file guidance"
+		"Single-track picker omits sliders, target selector and tutorial"
 	)
+	click(menu, Menu.PlaybackPopups.tab_target("appearance"))
+	for field in ["subtitle_size", "subtitle_palette", "subtitle_transparency"]:
+		check(
+			menu.choices.targets.values().any(func(item): return item.get("key") == field),
+			"Style includes " + field
+		)
 	menu.free()
 	video.free()
 	main.free()

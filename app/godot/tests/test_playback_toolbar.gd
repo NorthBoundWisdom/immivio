@@ -227,8 +227,96 @@ func _run() -> void:
 		check_actions(menu, seen)
 		menu.test_activate(Menu.SHORTCUT_PAGE)
 	check(seen == menu.toolbar.BUTTONS.keys(), "All custom shortcuts retain editor order")
+	check_hubs(menu, state)
 	menu.free()
 	for failure in failures:
 		push_error(failure)
 	print("Playback toolbar: %d checks, %d failures" % [checks, failures.size()])
 	preload("res://tests/support/test_result.gd").finish(self, 0 if failures.is_empty() else 1)
+
+
+func check_hubs(menu: Node3D, state: Dictionary) -> void:
+	var bar := {}
+	for button in menu.controls_snapshot():
+		bar[button.target] = true
+	state.merge(
+		{
+			"stereo": true,
+			"stereo_focus_mode": 2,
+			"crop_mode": "manual",
+			"dual_subtitles": true,
+			"dual_subtitles_available": true,
+			"subtitle_options": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}],
+			"subtitle_encoding_row":
+			{"key": "subtitle_encoding", "value": 1, "choices": [{"value": 1, "label": "Auto"}]},
+			"sound_warning": true,
+			"secondary_sync": true,
+			"chapters": []
+		}
+	)
+	for i in 6:
+		state.chapters.append({"id": str(i), "position_ms": i * 1000, "title": "Chapter"})
+	var heights := [.58, .86, .78, .64, .66]
+	for geometry in [0, 1, 2]:
+		state.geometry = geometry
+		menu.refresh()
+		for index in Menu.PlaybackPopups.HUBS.size():
+			for key in Menu.PlaybackPopups.HUBS[index]:
+				if geometry != 0 and key == "screen":
+					continue
+				var tab := Menu.PlaybackPopups.tab_target(key)
+				menu.test_activate(tab)
+				var top: float = .285 + heights[index]
+				var panels := 0
+				for node in menu.get_children():
+					if (
+						node.has_meta("xr_ui_panel")
+						and not node.is_queued_for_deletion()
+						and is_equal_approx(node.mesh.size.x, 1.12)
+					):
+						panels += 1
+						check(
+							(
+								absf(node.mesh.size.y - heights[index]) < .001
+								and absf(node.position.y + node.mesh.size.y / 2 - top) < .001
+							),
+							key + " fixed height and top"
+						)
+				check(panels == 1, key + " has one panel")
+				var rects := {}
+				for button in menu.controls_snapshot():
+					if bar.has(button.target):
+						continue
+					var rect: Rect2 = button.rect
+					var strip: bool = (
+						button.target == Menu.QUICK_CLOSE
+						or (
+							button.target >= Menu.PlaybackPopups.TAB_BASE
+							and (
+								button.target
+								< (
+									Menu.PlaybackPopups.TAB_BASE
+									+ Menu.PlaybackPopups.TAB_LABELS.size()
+								)
+							)
+						)
+					)
+					if strip:
+						check(absf(rect.get_center().y - top + .046) < .001, key + " fixed strip")
+					else:
+						check(
+							(
+								rect.position.y >= .31
+								and rect.end.y <= top - .11
+								and rect.position.x >= -.56
+								and rect.end.x <= .56
+							),
+							"%s bounds %s %s" % [key, button.target, rect]
+						)
+					for other in rects:
+						check(
+							not rect.intersects(rects[other]),
+							"%s overlap %s %s" % [key, button.target, other]
+						)
+					rects[button.target] = rect
+				check(rects.has(tab), key + " tab present")

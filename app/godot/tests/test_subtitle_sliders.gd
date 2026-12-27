@@ -58,54 +58,59 @@ func _run() -> void:
 	root.add_child(menu)
 	menu.toggle()
 	menu.test_activate(110)
+	menu.test_activate(Menu.PlaybackPopups.tab_target("caption_depth"))
 	check(
-		menu.choices.sliders.size() == 4 and menu.choices.opened.is_empty(),
-		"CC uses angle, distance and text-size sliders"
+		menu.choices.sliders.size() == 2 and menu.choices.opened.is_empty(),
+		"CC uses angle and distance sliders"
 	)
-	for target in menu.choices.sliders.keys():
-		var slider: Dictionary = menu.choices.sliders[target]
-		var key: String = menu.choices.targets[target].key
-		var centre: Vector3 = menu.to_local(slider.node.global_position)
-		var start := Vector3(centre.x + slider.left, centre.y, 1)
-		var end := Vector3(start.x + slider.width, start.y, 1)
-		var before := saves.size()
-		var toolbar := func() -> bool:
-			return menu.controls_snapshot().any(
-				func(button): return button.target == 110 and button.node.visible_in_tree
+	for tab in ["appearance", "caption_depth"]:
+		menu.test_activate(Menu.PlaybackPopups.tab_target(tab))
+		check(menu.choices.sliders.size() == 2, tab + " exposes two sliders")
+		for target in menu.choices.sliders.keys():
+			var slider: Dictionary = menu.choices.sliders[target]
+			var key: String = menu.choices.targets[target].key
+			var centre: Vector3 = menu.to_local(slider.node.global_position)
+			var start := Vector3(centre.x + slider.left, centre.y, 1)
+			var end := Vector3(start.x + slider.width, start.y, 1)
+			var before := saves.size()
+			var toolbar := func() -> bool:
+				return menu.controls_snapshot().any(
+					func(button): return button.target == 110 and button.node.visible_in_tree
+				)
+			check(toolbar.call(), "Toolbar is visible before dragging")
+			check(
+				menu.press_pointer("right", menu.to_global(start), -menu.global_basis.z, true),
+				"Ray captures rail"
 			)
-		check(toolbar.call(), "Toolbar is visible before dragging")
-		check(
-			menu.press_pointer("right", menu.to_global(start), -menu.global_basis.z, true),
-			"Ray captures rail"
-		)
-		check(
-			(
-				is_equal_approx(state[key], slider.span.x)
-				and saves.size() == before
-				and menu.has_pointer_capture()
-			),
-			"Press previews lower endpoint without saving"
-		)
-		menu.update_pointer("left", menu.to_global(end), -menu.global_basis.z, true)
-		check(
-			is_equal_approx(state[key], slider.span.x), "Other hand cannot change captured slider"
-		)
-		check(not toolbar.call(), "Dragging hides the toolbar")
-		menu.refresh_values()
-		check(not toolbar.call(), "Refreshing values keeps the toolbar hidden")
-		menu.update_pointer("right", menu.to_global(end), -menu.global_basis.z, true)
-		check(
-			is_equal_approx(state[key], slider.span.y),
-			"Drag survives menu redraw and reaches upper endpoint"
-		)
-		menu.release_pointer("left", Vector3.ZERO, Vector3.ZERO, false)
-		check(menu.has_pointer_capture(), "Other hand cannot release captured rail")
-		menu.release_pointer("right", Vector3.ZERO, Vector3.ZERO, false)
-		check(toolbar.call(), "Releasing the slider restores the toolbar")
-		check(
-			saves.size() == before + 1 and not menu.has_pointer_capture(),
-			"Tracking loss commits last preview once"
-		)
+			check(
+				(
+					is_equal_approx(state[key], slider.span.x)
+					and saves.size() == before
+					and menu.has_pointer_capture()
+				),
+				"Press previews lower endpoint without saving"
+			)
+			menu.update_pointer("left", menu.to_global(end), -menu.global_basis.z, true)
+			check(
+				is_equal_approx(state[key], slider.span.x),
+				"Other hand cannot change captured slider"
+			)
+			check(not toolbar.call(), "Dragging hides the toolbar")
+			menu.refresh_values()
+			check(not toolbar.call(), "Refreshing values keeps the toolbar hidden")
+			menu.update_pointer("right", menu.to_global(end), -menu.global_basis.z, true)
+			check(
+				is_equal_approx(state[key], slider.span.y),
+				"Drag survives menu redraw and reaches upper endpoint"
+			)
+			menu.release_pointer("left", Vector3.ZERO, Vector3.ZERO, false)
+			check(menu.has_pointer_capture(), "Other hand cannot release captured rail")
+			menu.release_pointer("right", Vector3.ZERO, Vector3.ZERO, false)
+			check(toolbar.call(), "Releasing the slider restores the toolbar")
+			check(
+				saves.size() == before + 1 and not menu.has_pointer_capture(),
+				"Tracking loss commits last preview once"
+			)
 	# Closing an active drag also saves once.
 	var target: int = menu.choices.sliders.keys().filter(func(id): return menu.choices.targets[id].key == "subtitle_position")[0]
 	var slider: Dictionary = menu.choices.sliders[target]
