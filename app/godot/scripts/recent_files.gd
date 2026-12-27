@@ -2,9 +2,28 @@ extends "res://scripts/file_mode_memory.gd"
 
 # Private recent-file catalog. Unlike per-file mode keys, reopening requires
 # retaining the original URI. Permissions are checked again before each open.
-const RECENT_LIMIT := 32
+const RECENT_LIMIT := 256
 const RECENT_VERSION := 3
 const MediaFiles := preload("res://scripts/media_files.gd")
+
+const HISTORY_BYTES := 8 * 1024 * 1024
+var suppressed := {}
+var undo := {}
+var _checkpoint_key := ""
+
+
+func _paged() -> bool:
+	return false
+
+
+func _max_bytes() -> int:
+	return HISTORY_BYTES
+
+
+func load_saved() -> void:
+	super()
+	_checkpoint_key = ""
+	_load_checkpoint()
 
 
 func _bank_path(bank: int) -> String:
@@ -50,7 +69,7 @@ static func valid_entry(entry: Variant, serial: int) -> bool:
 
 func _read_bank(path: String) -> Dictionary:
 	var file := FileAccess.open(path, FileAccess.READ)
-	if not file or file.get_length() > MAX_BYTES:
+	if not file or file.get_length() > HISTORY_BYTES:
 		return {}
 	var envelope: Variant = _decode(file.get_as_text())
 	if not envelope is Dictionary:
@@ -137,6 +156,7 @@ func opened(uri: String, title: String, persisted: bool, movie_uri: String = "")
 	var key := key_for(uri)
 	if key.is_empty() or not MediaFiles.is_video(uri, title):
 		return false
+	suppressed.erase(key)
 	var old := lookup(uri)
 	entries[key] = {
 		"uri": uri,
@@ -154,9 +174,13 @@ func opened(uri: String, title: String, persisted: bool, movie_uri: String = "")
 	# Reserve room for the checksummed JSON envelope and its escaped payload.
 	while (
 		entries.size() > RECENT_LIMIT
-		or JSON.stringify(entries).to_utf8_buffer().size() > MAX_BYTES / 3
+		or JSON.stringify(entries).to_utf8_buffer().size() > HISTORY_BYTES / 3
 	):
-		entries.erase(key_for(list_recent().back().uri))
+		var candidates := list_recent()
+		var last := candidates.back() as Dictionary
+		if last.uri == uri:
+			last = candidates[-2]
+		entries.erase(key_for(last.uri))
 	dirty = true
 	return true
 
@@ -177,7 +201,7 @@ func set_cover(uri: String, cover: String) -> bool:
 	var updated := old.duplicate(true)
 	updated["cover"] = cover
 	entries[key] = updated
-	if JSON.stringify(entries).to_utf8_buffer().size() > MAX_BYTES / 3:
+	if JSON.stringify(entries).to_utf8_buffer().size() > HISTORY_BYTES / 3:
 		entries[key] = old
 		return false
 	dirty = true
@@ -186,7 +210,7 @@ func set_cover(uri: String, cover: String) -> bool:
 
 func progress(uri: String, position_ms: int, duration_ms: int, ended: bool = false) -> bool:
 	var key := key_for(uri)
-	if not entries.has(key) or position_ms < 0 or duration_ms < -1:
+	if suppressed.has(key) or not entries.has(key) or position_ms < 0 or duration_ms < -1:
 		return false
 	var position := mini(position_ms, 2147483647)
 	var duration := mini(duration_ms, 2147483647)
@@ -205,28 +229,154 @@ func progress(uri: String, position_ms: int, duration_ms: int, ended: bool = fal
 func clear_all() -> bool:
 	if entries.is_empty():
 		return false
+	undo.clear()
+	for key in entries:
+		suppressed[key] = true
 	entries.clear()
 	dirty = true
 	return true
 
 
 func forget(uri: String) -> bool:
-	if not entries.erase(key_for(uri)):
+	var key := key_for(uri)
+	if not entries.has(key):
 		return false
+	undo = {"records": {key: entries[key]}, "until": Time.get_ticks_msec() + 8000}
+	suppressed[key] = true
+	entries.erase(key)
 	dirty = true
 	return true
 
 
 func forget_selected(uris: Array[String]) -> bool:
 	var previous := entries.duplicate()
+	var previous_suppressed := suppressed.duplicate()
+	var previous_undo := undo
 	var was_dirty := dirty
+	var removed := {}
 	for uri in uris:
-		forget(uri)
-	if entries.size() == previous.size() or save():
+		if forget(uri):
+			removed.merge(undo.records)
+	if removed.is_empty():
+		return true
+	if save():
+		undo = {"records": removed, "until": Time.get_ticks_msec() + 8000}
 		return true
 	entries = previous
+	suppressed = previous_suppressed
+	undo = previous_undo
 	dirty = was_dirty
 	return false
+
+
+func can_undo() -> bool:
+	return not undo.is_empty() and Time.get_ticks_msec() < undo.until
+
+
+func restore() -> bool:
+	if not can_undo():
+		return false
+	var previous := entries.duplicate()
+	var was_dirty := dirty
+	entries.merge(undo.records)
+	while entries.size() > RECENT_LIMIT:
+		entries.erase(key_for(list_recent().back().uri))
+	dirty = true
+	if not save():
+		entries = previous
+		dirty = was_dirty
+		return false
+	for key in undo.records:
+		suppressed.erase(key)
+	undo.clear()
+	return true
+
+
+func save_progress(uri: String, position: int, duration: int, ended: bool, force: bool) -> bool:
+	var key := key_for(uri)
+	var incremental := (
+		not force
+		and not dirty
+		and not read_only
+		and sequence > 0
+		and (_checkpoint_key.is_empty() or key == _checkpoint_key)
+	)
+	if not progress(uri, position, duration, ended):
+		return save()
+	if incremental and dirty and _write_checkpoint(key):
+		_checkpoint_key = key
+		dirty = false
+		last_error = OK
+		return true
+	if force and not _checkpoint_key.is_empty():
+		dirty = true
+	return save()
+
+
+func _checkpoint_path() -> String:
+	return directory.path_join("recent_progress.json")
+
+
+func _write_checkpoint(key: String) -> bool:
+	var entry: Dictionary = entries[key]
+	var fields := [sequence, key, entry.position_ms, entry.duration_ms]
+
+	var payload := JSON.stringify(fields)
+	var path := _checkpoint_path()
+	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
+	if not file:
+		return false
+	file.store_string(JSON.stringify({"payload": payload, "sha256": payload.sha256_text()}))
+	file.flush()
+	var ok := file.get_error() == OK
+	file.close()
+	return ok and _commit(path + ".tmp", path) == OK
+
+
+func _load_checkpoint() -> void:
+	if sequence == 0 or read_only:
+		return
+	var file := FileAccess.open(_checkpoint_path(), FileAccess.READ)
+	if not file or file.get_length() > 1024:
+		return
+	var data: Variant = _decode(file.get_as_text())
+	if (
+		not data is Dictionary
+		or not data.get("payload") is String
+		or data.payload.sha256_text() != data.get("sha256")
+	):
+		return
+	var fields: Variant = _decode(data.payload)
+	if (
+		not fields is Array
+		or fields.size() != 4
+		or fields[0] != sequence
+		or not entries.has(fields[1])
+	):
+		return
+	var updated: Dictionary = entries[fields[1]].duplicate()
+	updated.position_ms = fields[2]
+	updated.duration_ms = fields[3]
+	if not valid_entry(updated, sequence):
+		return
+	_checkpoint_key = fields[1]
+	entries[_checkpoint_key].position_ms = int(fields[2])
+	entries[_checkpoint_key].duration_ms = int(fields[3])
+
+
+func _save_bank() -> bool:
+	if not dirty:
+		return true
+	if not super():
+		return false
+	_checkpoint_key = ""
+	for path in [_checkpoint_path(), _checkpoint_path() + ".tmp"]:
+		if FileAccess.file_exists(path):
+			last_error = DirAccess.remove_absolute(path)
+			if last_error != OK:
+				dirty = true
+				return false
+	return true
 
 
 func resume_position(uri: String) -> int:

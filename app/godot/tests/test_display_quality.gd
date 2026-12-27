@@ -104,7 +104,7 @@ func _run() -> void:
 		(
 			quality_rows.size() == 1
 			and sharpness_rows.size() == 1
-			and quality_rows[0].choices.size() == 4
+			and quality_rows[0].choices.size() == 6
 			and quality_rows[0].choices[0].value == Quality.AUTO
 			and sharpness_rows[0].choices.size() == 4
 			and not main.library_menu.rows.any(func(row): return row.get("key") == "show_fps")
@@ -113,6 +113,7 @@ func _run() -> void:
 	)
 	main.test_setting_changed("display_quality", 2)
 	main.test_setting_changed("sharpness", 0.4)
+	main.test_setting_changed("supersampling", 2)
 	check(
 		not bool(ProjectSettings.get_setting("xr/openxr/extensions/meta/dynamic_resolution", true)),
 		"Runtime cannot silently lower chosen video/menu render quality"
@@ -130,7 +131,11 @@ func _run() -> void:
 	check(main.video.sharpness == 0.4, "Sharpness applies to video")
 	settings.load(path)
 	check(
-		Quality.load_quality(settings) == 2 and Quality.load_sharpness(settings) == 0.4,
+		(
+			Quality.load_quality(settings) == 2
+			and Quality.load_sharpness(settings) == 0.4
+			and Quality.load_supersampling(settings) == 2
+		),
 		"Settings persist"
 	)
 	main.test_setting_changed("sharpness", 0.0)
@@ -150,6 +155,7 @@ func _run() -> void:
 	main = Main.new()
 	main.settings_path = path
 	root.add_child(main)
+	check(main.video_layers.supersampling == 2, "Restart restores compositor filtering")
 	check(main.display.render_scale == 1.25, "Restart applies saved quality globally")
 	check(
 		main.get_viewport().msaa_3d == Viewport.MSAA_4X,

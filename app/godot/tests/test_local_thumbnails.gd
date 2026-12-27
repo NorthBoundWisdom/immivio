@@ -130,6 +130,11 @@ func _run() -> void:
 			}
 		)
 	)
+	for frame_index in 300:
+		await process_frame
+		menu.test_step(0.0)
+		if Cache.texture(host.requests[0]) != null:
+			break
 	check(
 		Cache.has(host.requests[0]) and menu._picture({"uri": host.requests[0]}) != null,
 		"Native preview uses the shared library cache"

@@ -21,6 +21,7 @@ const MESSAGES := {
 	"MPV_SOURCE_START_FAILED": "Unable to start playback. Check the media format.",
 	"MPV_DECODER_NO_FRAME": "The video decoder did not return a frame.",
 	"MPV_VIDEO_OUTPUT_INTERRUPTED": "Video output was interrupted.",
+	"MPV_PLAYBACK_STUCK": "Video output was interrupted.",
 	"MPV_FRAME_FAILED": "Playback stopped because a video frame could not be displayed."
 }
 

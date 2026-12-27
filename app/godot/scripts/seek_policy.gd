@@ -28,3 +28,7 @@ static func choices() -> Array:
 		{"value": SPEED, "label": caption(SPEED), "hint": "Faster jumps, less precise"},
 		{"value": EXACT, "label": caption(EXACT), "hint": "Accurate jumps, may take longer"}
 	]
+
+
+static func relative(mode: String, step_ms: int) -> String:
+	return EXACT if absi(step_ms) < 3000 else normalize(mode)

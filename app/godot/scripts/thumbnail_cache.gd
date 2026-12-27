@@ -9,8 +9,29 @@ const SIZE := Vector2i(320, 180)
 const SHADER_2D := preload("res://shaders/thumbnail.gdshader")
 const SHADER_OES := preload("res://shaders/thumbnail_oes.gdshader")
 const KEEP_TEXTURES := 96
-const MAX_IMAGES := 256
-const MAX_BYTES := 32 * 1024 * 1024
+const MAX_IMAGES := -1
+const MAX_BYTES := 1024 * 1024 * 1024
+const SPECULATIVE_BYTES := 64 * 1024 * 1024
+const INDEX_FILE := DIRECTORY + "/index.bin"
+const INDEX_BYTES := 48 * 1024 * 1024
+static var revision := 0
+static var _reads := {}
+static var _job := {}
+static var _task := -1
+static var _last_upload_frame := -1
+static var _clear_task := -1
+static var _records := {}
+static var _disk_bytes := 0
+static var _speculative_bytes := 0
+static var _index_result := {}
+static var _index_bytes := 0
+static var _index_speculative := 0
+static var _index_loaded := false
+static var _index_task := -1
+static var _save_task := -1
+static var _dirty := false
+static var _save_after := 0
+static var _failed := {}
 
 static var _textures: Dictionary = {}  # file path -> ImageTexture, most recent last
 static var _protected: Dictionary = {}  # the current recent entries survive normal browsing
@@ -28,29 +49,43 @@ static func path_for(key: String) -> String:
 
 
 static func relocate(old_uri: String, new_uri: String) -> void:
-	if old_uri == new_uri:
+	if clearing() or old_uri == new_uri:
 		return
 	if is_preview(old_uri):
 		forget(old_uri)
 		forget(new_uri)
 		return
+	_ensure_index()
 	var old_path := path_for(old_uri)
 	var new_path := path_for(new_uri)
 	DirAccess.remove_absolute(new_path + ".preview")
-	_textures.erase(old_path)
-	_textures.erase(new_path)
+	_invalidate(old_path)
+	_invalidate(new_path)
+	_untrack(new_path.get_file())
 	if FileAccess.file_exists(new_path):
 		DirAccess.remove_absolute(new_path)
 	if FileAccess.file_exists(old_path):
-		DirAccess.rename_absolute(old_path, new_path)
+		if DirAccess.rename_absolute(old_path, new_path) == OK:
+			var record: Dictionary = _records.get(old_path.get_file(), {})
+			_untrack(old_path.get_file())
+			if not record.is_empty():
+				_track(new_path.get_file(), record)
 
 
 static func has(key: String) -> bool:
-	return not key.is_empty() and FileAccess.file_exists(path_for(key))
+	return (
+		not clearing()
+		and not key.is_empty()
+		and (
+			_records.has(path_for(key).get_file())
+			if _index_loaded
+			else FileAccess.file_exists(path_for(key))
+		)
+	)
 
 
 static func is_preview(key: String) -> bool:
-	return FileAccess.file_exists(path_for(key) + ".preview")
+	return not clearing() and FileAccess.file_exists(path_for(key) + ".preview")
 
 
 static func preview_matches(key: String, signature: String) -> bool:
@@ -61,41 +96,204 @@ static func preview_matches(key: String, signature: String) -> bool:
 
 
 static func forget(key: String) -> void:
-	_textures.erase(path_for(key))
+	if clearing():
+		return
+	_ensure_index()
+	_untrack(path_for(key).get_file())
+	_invalidate(path_for(key))
 	DirAccess.remove_absolute(path_for(key))
 	DirAccess.remove_absolute(path_for(key) + ".preview")
 
 
 static func texture(key: String) -> Texture2D:
-	if key.is_empty():
+	if key.is_empty() or clearing():
 		return null
-	var path := path_for(key)
+	return _request(path_for(key), true)
+
+
+static func cover_texture(path: String) -> Texture2D:
+	if path.is_empty() or clearing():
+		return null
+	return _request(path, false)
+
+
+static func _request(path: String, local: bool) -> Texture2D:
 	if _textures.has(path):
 		var cached: Texture2D = _textures[path]
 		_textures.erase(path)
 		_textures[path] = cached
 		return cached
-	if not FileAccess.file_exists(path):
+	if local and _index_loaded and not _records.has(path.get_file()):
 		return null
-	var image := Image.load_from_file(path)
-	if not image or image.is_empty():
-		return null
-	var loaded := ImageTexture.create_from_image(image)
-	_textures[path] = loaded
+	if not _failed.has(path) and _job.get("path") != path and not _reads.has(path):
+		_enqueue(path, {"path": path, "local": local})
+	return null
+
+
+static func queue_image(
+	key: String,
+	bytes: PackedByteArray,
+	signature := "",
+	mode: Dictionary = {},
+	source_size := Vector2.ZERO
+) -> void:
+	if clearing() or bytes.is_empty() or key.is_empty():
+		return
+	var path := path_for(key)
+	_invalidate(path)
+	_enqueue(
+		path,
+		{
+			"path": path,
+			"local": true,
+			"key": key,
+			"body": bytes,
+			"signature": signature,
+			"mode": mode,
+			"source_size": source_size
+		}
+	)
+
+
+static func _enqueue(path: String, job: Dictionary) -> void:
+	_reads[path] = job
+	if _reads.size() > KEEP_TEXTURES:
+		_reads.erase(_reads.keys()[0])
+
+
+static func _invalidate(path: String) -> void:
+	_reads.erase(path)
+	_failed.erase(path)
+	_textures.erase(path)
+	if _job.get("path") == path:
+		_job.discard = true
+
+
+static func _decode_image(input: Dictionary, output: Array) -> void:
+	var image := Image.new()
+	if input.has("body"):
+		var bytes: PackedByteArray = input.body
+		if (
+			image.load_jpg_from_buffer(bytes) != OK
+			and image.load_png_from_buffer(bytes) != OK
+			and image.load_webp_from_buffer(bytes) != OK
+		):
+			return
+		if not input.signature.is_empty():
+			if image.get_width() > 1280 or image.get_height() > 1280:
+				return
+			image = preview_frame(image, input.mode, input.source_size)
+		output.append(fit(image))
+	elif input.local:
+		var file := FileAccess.open(input.path, FileAccess.READ)
+		if not file or file.get_length() > 512 * 1024:
+			return
+		if (
+			image.load_jpg_from_buffer(file.get_buffer(file.get_length())) == OK
+			and image.get_size() == SIZE
+		):
+			output.append(image)
+	elif image.load(input.path) == OK and not image.is_empty():
+		output.append(image)
+
+
+static func can_upload() -> bool:
+	return _last_upload_frame != Engine.get_process_frames()
+
+
+static func _upload(path: String, image: Image) -> void:
+	_last_upload_frame = Engine.get_process_frames()
+	_textures[path] = ImageTexture.create_from_image(image)
 	while _textures.size() > KEEP_TEXTURES:
 		_textures.erase(_textures.keys()[0])
-	return loaded
+	revision += 1
+
+
+static func poll() -> void:
+	if clearing():
+		if WorkerThreadPool.is_task_completed(_clear_task):
+			WorkerThreadPool.wait_for_task_completion(_clear_task)
+			_clear_task = -1
+		return
+	if not _index_loaded:
+		if _index_task < 0:
+			_index_task = WorkerThreadPool.add_task(_read_index)
+		if not WorkerThreadPool.is_task_completed(_index_task):
+			return
+		_ensure_index()
+	if _save_task >= 0 and WorkerThreadPool.is_task_completed(_save_task):
+		WorkerThreadPool.wait_for_task_completion(_save_task)
+		_save_task = -1
+	if _dirty and _save_task < 0 and Time.get_ticks_msec() >= _save_after:
+		_save_task = WorkerThreadPool.add_task(_save_index.bind(_records.duplicate()))
+		_dirty = false
+	if _task >= 0:
+		if not WorkerThreadPool.is_task_completed(_task) or not can_upload():
+			return
+		WorkerThreadPool.wait_for_task_completion(_task)
+		_task = -1
+		var job := _job
+		_job = {}
+		if not job.get("discard", false):
+			if job.result.is_empty():
+				_failed[job.path] = true
+				if _failed.size() > KEEP_TEXTURES:
+					_failed.erase(_failed.keys()[0])
+				if job.local and not job.has("body"):
+					_remove_file(job.path.get_file())
+				revision += 1
+			elif job.has("body"):
+				if job.signature.is_empty() or not has(job.key):
+					store(job.key, job.result[0], job.signature)
+			else:
+				_upload(job.path, job.result[0])
+				if job.local:
+					var name: String = job.path.get_file()
+					var record: Dictionary = _records.get(name, {})
+					if not record.is_empty():
+						_untrack(name)
+						_track(
+							name,
+							record.merged(
+								{"used": int(Time.get_unix_time_from_system() * 1000)}, true
+							)
+						)
+	while not _reads.is_empty():
+		var path: String = _reads.keys().front()
+		var job: Dictionary = _reads[path]
+		_reads.erase(path)
+		if job.local and not job.has("body") and not _records.has(path.get_file()):
+			continue
+		_job = job
+		_job.result = []
+		_task = WorkerThreadPool.add_task(_decode_image.bind(job.duplicate(), _job.result))
+		break
+
+
+static func pending(key: String) -> bool:
+	var path := path_for(key)
+	return _reads.has(path) or _job.get("path") == path
+
+
+static func failed(path: String) -> bool:
+	return _failed.has(path)
 
 
 ## Fills SIZE (centre crop, no bars) and stores it as the picture of [key].
 static func store(key: String, image: Image, preview_signature: String = "") -> bool:
-	if key.is_empty() or not image or image.is_empty():
+	if clearing() or key.is_empty() or not image or image.is_empty():
 		return false
+	_ensure_index()
 	var picture := fit(image)
 	DirAccess.make_dir_recursive_absolute(DIRECTORY)
 	var path := path_for(key)
-	_textures.erase(path)
-	if picture.save_jpg(path, 0.85) != OK:
+	_invalidate(path)
+	var bytes := picture.save_jpg_to_buffer(0.85)
+	var file := FileAccess.open(path + ".tmp", FileAccess.WRITE)
+	if not file or not file.store_buffer(bytes):
+		return false
+	file.close()
+	if DirAccess.rename_absolute(path + ".tmp", path) != OK:
 		return false
 	if preview_signature.is_empty():
 		DirAccess.remove_absolute(path + ".preview")
@@ -106,54 +304,181 @@ static func store(key: String, image: Image, preview_signature: String = "") -> 
 			return false
 		marker.store_string(preview_signature.sha256_text())
 		marker.close()
+	var preview := not preview_signature.is_empty()
+	_untrack(path.get_file())
+	_track(
+		path.get_file(),
+		{
+			"bytes": bytes.size() + (64 if preview else 0),
+			"quality": "speculative" if preview else "played",
+			"used": int(Time.get_unix_time_from_system() * 1000)
+		}
+	)
+	if can_upload():
+		_upload(path, picture)
+	else:
+		_request(path, true)
 	prune(MAX_IMAGES, MAX_BYTES, path)
 	return true
 
 
-## Evict only generated SHA1 JPEG names inside the thumbnail directory.
-static func prune(
-	max_images: int = MAX_IMAGES, max_bytes: int = MAX_BYTES, keep: String = ""
-) -> void:
-	var dir := DirAccess.open(DIRECTORY)
-	if not dir:
+static func _read_index() -> void:
+	var records: Dictionary = {}
+	var prior: Dictionary = {}
+	var saved := FileAccess.open(INDEX_FILE, FileAccess.READ)
+	if saved and saved.get_length() <= INDEX_BYTES:
+		var parsed: Variant = saved.get_var()
+		if parsed is Dictionary:
+			prior = parsed
+	var directory := DirAccess.open(DIRECTORY)
+	if directory:
+		for name in directory.get_files():
+			if (
+				name in ["index.bin.tmp", "index.bin.pending"]
+				or _generated_image(name.trim_suffix(".tmp")) and name.ends_with(".tmp")
+				or _generated_image(name.trim_suffix(".prefetch")) and name.ends_with(".prefetch")
+			):
+				directory.remove(name)
+			if not _generated_image(name):
+				continue
+			var record: Dictionary = prior[name] if prior.get(name) is Dictionary else {}
+			# Directory membership is authoritative. Reuse metadata for known JPEGs
+			# instead of opening every image before the first tile can appear.
+			var length := int(record.bytes) if record.get("bytes") is int else 0
+			if length <= 0 or length > 512 * 1024:
+				var file := FileAccess.open(DIRECTORY.path_join(name), FileAccess.READ)
+				if not file:
+					continue
+				length = (
+					file.get_length()
+					+ (64 if FileAccess.file_exists(DIRECTORY.path_join(name) + ".preview") else 0)
+				)
+			var used := int(record.used) if record.get("used") is int else 0
+			if used <= 0:
+				used = FileAccess.get_modified_time(DIRECTORY.path_join(name)) * 1000
+			records[name] = {
+				"bytes": length,
+				"local": bool(record.get("local", false)),
+				"quality":
+				(
+					"speculative"
+					if (
+						record.get("quality") == "speculative"
+						or (
+							record.is_empty()
+							and FileAccess.file_exists(DIRECTORY.path_join(name) + ".preview")
+						)
+					)
+					else "played"
+				),
+				"used": used
+			}
+	var ordered := records.keys()
+	ordered.sort_custom(func(a, b): return records[a].used < records[b].used)
+	_index_result = {}
+	_index_bytes = 0
+	_index_speculative = 0
+	for name in ordered:
+		_index_result[name] = records[name]
+		_index_bytes += records[name].bytes
+		if records[name].quality == "speculative":
+			_index_speculative += records[name].bytes
+
+
+static func _ensure_index() -> void:
+	if _index_loaded:
 		return
-	var records: Array[Dictionary] = []
-	var count := 0
-	var bytes := 0
-	for name in dir.get_files():
+	if _index_task >= 0:
+		WorkerThreadPool.wait_for_task_completion(_index_task)
+		_index_task = -1
+	else:
+		_read_index()
+	_records = _index_result
+	_index_result = {}
+	_disk_bytes = _index_bytes
+	_speculative_bytes = _index_speculative
+	_index_loaded = true
+	if not clearing():
+		prune()
+
+
+static func _generated_image(name: String) -> bool:
+	return (
+		name.length() == 44 and name.ends_with(".jpg") and name.get_basename().is_valid_hex_number()
+	)
+
+
+static func _save_index(records: Dictionary) -> void:
+	var file := FileAccess.open(INDEX_FILE + ".tmp", FileAccess.WRITE)
+	if not file:
+		return
+	file.store_var(records)
+	file.close()
+	DirAccess.rename_absolute(INDEX_FILE + ".tmp", INDEX_FILE)
+
+
+static func _track(name: String, record: Dictionary) -> void:
+	_records[name] = record
+	_disk_bytes += record.bytes
+	if record.quality == "speculative":
+		_speculative_bytes += record.bytes
+	_mark_dirty()
+
+
+static func _untrack(name: String) -> void:
+	if not _records.has(name):
+		return
+	var record: Dictionary = _records[name]
+	_disk_bytes -= record.bytes
+	if record.quality == "speculative":
+		_speculative_bytes -= record.bytes
+	_records.erase(name)
+	_mark_dirty()
+
+
+static func _mark_dirty() -> void:
+	if not _dirty:
+		_save_after = Time.get_ticks_msec() + 1000
+	_dirty = true
+
+
+static func _remove_file(name: String) -> bool:
+	if not _generated_image(name):
+		return false
+	var path := DIRECTORY.path_join(name)
+	if FileAccess.file_exists(path) and DirAccess.remove_absolute(path) != OK:
+		return false
+	DirAccess.remove_absolute(path + ".preview")
+	_untrack(name)
+	_invalidate(path)
+	return true
+
+
+static func prune(max_images: int = -1, max_bytes: int = MAX_BYTES, keep: String = "") -> void:
+	if clearing():
+		return
+	_ensure_index()
+	_evict(_speculative_bytes - SPECULATIVE_BYTES, true, keep)
+	_evict(_disk_bytes - max_bytes, true, keep, max_images)
+	_evict(_disk_bytes - max_bytes, false, keep, max_images)
+
+
+static func _evict(bytes: int, speculative_only: bool, keep: String, max_images: int = -1) -> void:
+	if bytes <= 0 and (max_images < 0 or _records.size() <= max_images):
+		return
+	for name in _records.keys():
+		if bytes <= 0 and (max_images < 0 or _records.size() <= max_images):
+			break
+		var path := DIRECTORY.path_join(name)
+		var record: Dictionary = _records[name]
 		if (
-			name.length() != 44
-			or not name.ends_with(".jpg")
-			or not name.get_basename().is_valid_hex_number()
+			path == keep
+			or _protected.has(path)
+			or (speculative_only and record.quality != "speculative")
 		):
 			continue
-		var path := DIRECTORY.path_join(name)
-		var file := FileAccess.open(path, FileAccess.READ)
-		if not file:
-			continue
-		var size := file.get_length()
-		file.close()
-		# Preview markers contain exactly one SHA-256 hex digest.
-		if FileAccess.file_exists(path + ".preview"):
-			size += 64
-		count += 1
-		bytes += size
-		if path != keep and not _protected.has(path):
-			records.append(
-				{"name": name, "bytes": size, "time": FileAccess.get_modified_time(path)}
-			)
-	records.sort_custom(
-		func(a: Dictionary, b: Dictionary):
-			return a.time < b.time if a.time != b.time else str(a.name) < str(b.name)
-	)
-	for record in records:
-		if count <= max_images and bytes <= max_bytes:
-			break
-		if dir.remove(str(record.name)) == OK:
-			dir.remove(str(record.name) + ".preview")
-			count -= 1
+		if _remove_file(name):
 			bytes -= int(record.bytes)
-			_textures.erase(DIRECTORY.path_join(str(record.name)))
 
 
 static func fit(image: Image) -> Image:
@@ -172,12 +497,16 @@ static func fit(image: Image) -> Image:
 
 ## Files and bytes in the cache.
 static func usage() -> Vector2i:
+	if clearing():
+		return Vector2i.ZERO
 	var dir := DirAccess.open(DIRECTORY)
 	if not dir:
 		return Vector2i.ZERO
 	var files := 0
 	var bytes := 0
 	for name in dir.get_files():
+		if not _generated_image(name):
+			continue
 		var file := FileAccess.open(DIRECTORY.path_join(name), FileAccess.READ)
 		if file:
 			files += 1
@@ -185,13 +514,69 @@ static func usage() -> Vector2i:
 	return Vector2i(files, bytes)
 
 
-static func clear() -> void:
+static func clear_memory() -> void:
 	_textures.clear()
+	_reads.clear()
+	_failed.clear()
+	if not _job.is_empty():
+		_job.discard = true
+
+
+static func clearing() -> bool:
+	return _clear_task >= 0
+
+
+static func clear_in_background() -> void:
+	if clearing():
+		return
+	clear_memory()
+	_records.clear()
+	_disk_bytes = 0
+	_speculative_bytes = 0
+	_dirty = false
+	_index_loaded = true
+	_clear_task = WorkerThreadPool.add_task(_erase_files.bind(_save_task, _index_task, _task))
+	_save_task = -1
+	_index_task = -1
+	_task = -1
+	_job = {}
+	revision += 1
+
+
+static func _erase_files(save_task: int, index_task: int, read_task: int) -> void:
+	for task in [save_task, index_task, read_task]:
+		if task >= 0:
+			WorkerThreadPool.wait_for_task_completion(task)
+	_index_result.clear()
 	var dir := DirAccess.open(DIRECTORY)
 	if not dir:
 		return
 	for name in dir.get_files():
-		dir.remove(name)
+		if (
+			name in ["index.bin", "index.bin.tmp"]
+			or _generated_image(name.trim_suffix(".preview").trim_suffix(".tmp"))
+		):
+			dir.remove(name)
+
+
+static func finish() -> void:
+	for task in [_task, _clear_task, _save_task, _index_task]:
+		if task >= 0:
+			WorkerThreadPool.wait_for_task_completion(task)
+	_task = -1
+	_job = {}
+	_reads.clear()
+	_save_task = -1
+	_clear_task = -1
+	_index_task = -1
+	if _dirty:
+		_save_index(_records)
+		_dirty = false
+
+
+static func clear() -> void:
+	clear_in_background()
+	finish()
 
 
 ## Part of one eye that makes a 16:9 picture: the whole flat frame, the centre of VR180 /

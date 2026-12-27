@@ -1,6 +1,7 @@
 extends RefCounted
 
 var requested_track := 0
+var requested_delay := 0.0
 var sequence := 0
 var text := ""
 var cue: Dictionary = {}
@@ -17,6 +18,11 @@ func clear(reset_sequence: bool = false) -> void:
 
 func select(track: int) -> void:
 	requested_track = track
+	clear()
+
+
+func set_delay(seconds: float) -> void:
+	requested_delay = seconds
 	clear()
 
 
@@ -47,8 +53,34 @@ func observe(snapshot: Dictionary, session_id: int, pair: Dictionary) -> bool:
 	var actual := int(snapshot.get("track_id", 0))
 	if actual <= 0 or (requested_track > 0 and actual != requested_track):
 		return true
+	var delay := str(snapshot.get("delay_seconds", snapshot.get("subtitle_delay_seconds", "0")))
+	if (
+		not delay.is_valid_float()
+		or not is_finite(float(delay))
+		or not is_equal_approx(float(delay), requested_delay)
+	):
+		return true
 	var pixels: Variant = snapshot.get("bitmap", {})
 	if pixels is Dictionary and pixels.get("visible", false):
+		for field in ["width", "height", "canvas_width", "canvas_height", "x", "y", "version"]:
+			var value: Variant = pixels.get(field)
+			if (
+				not (value is int or value is float)
+				or not is_finite(value)
+				or float(value) != floorf(value)
+				or value < 0
+				or (field != "version" and value > 4096)
+			):
+				return true
+		if (
+			pixels.version <= 0
+			or pixels.width <= 0
+			or pixels.height <= 0
+			or pixels.width * pixels.height * 4 > 16 * 1024 * 1024
+			or pixels.x + pixels.width > pixels.canvas_width
+			or pixels.y + pixels.height > pixels.canvas_height
+		):
+			return true
 		bitmap = pixels.duplicate()
 		for key in ["mpv_source_handle", "generation", "source_epoch"]:
 			bitmap[key] = snapshot[key]
@@ -56,9 +88,6 @@ func observe(snapshot: Dictionary, session_id: int, pair: Dictionary) -> bool:
 	var start := str(snapshot.get("start_seconds", ""))
 	var end := str(snapshot.get("end_seconds", ""))
 	var position := str(snapshot.get("position_seconds", ""))
-	var delay := str(snapshot.get("subtitle_delay_seconds", "0"))
-	if not delay.is_valid_float() or not is_finite(float(delay)):
-		return true
 	if position.is_valid_float():
 		position = str(float(position) - float(delay))
 	if not start.is_valid_float() or not end.is_valid_float() or not position.is_valid_float():

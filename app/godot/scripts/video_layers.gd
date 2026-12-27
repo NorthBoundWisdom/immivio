@@ -26,6 +26,8 @@ var platform: Object
 var origin: Node3D
 var display: RefCounted
 var bound := false
+var supersampling := 1
+var filters_supported := false
 var surface_supported := false
 var picture_supported := false
 var image_layout := false
@@ -148,6 +150,11 @@ func update_session(value: Object) -> void:
 		types[pair[0]] = pair[1].is_natively_supported()
 		pair[1].free()
 	limit = Vector2i(int(limits[1]), int(limits[2]))
+	# Older layer providers reject any nonzero filter flags.
+	filters_supported = (
+		Platform.supports(platform, "video_layer_filters_supported")
+		and platform.video_layer_filters_supported()
+	)
 	surface_supported = limits[3] == "1"
 	picture_supported = limits[4] == "1"
 	image_layout = (
@@ -435,6 +442,9 @@ func tick(video: Node3D) -> void:
 		if video.surface_requested:
 			video.request_shader_fallback()
 		return
+	if filters_supported:
+		for offset in range(18, values.size(), Layout.STRIDE):
+			values[offset] = supersampling
 	if previous != values:
 		if not platform.set_video_layers(values.size() / 28, values):
 			hide(video)

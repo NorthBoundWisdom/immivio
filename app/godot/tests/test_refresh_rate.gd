@@ -42,7 +42,7 @@ func _initialize() -> void:
 	display.policy_refresh_rate = 0.0
 	target.rates = [80.0, 64.0, 90.0]
 	display._sync_refresh_to(target, 8200, true)
-	assert(target.requests.back() == 64.0)
+	assert(target.requests.back() == 80.0)
 	target.rates = []
 	display._sync_refresh_to(target, 10200)
 	assert(display.applied_refresh_rate == 0.0 and target.requests.size() == 6)
@@ -51,7 +51,7 @@ func _initialize() -> void:
 	assert(display.closest_refresh_rate(preview_rates) == 0.0)
 	target.rates = [24.0]
 	display._sync_refresh_to(target, 12200)
-	assert(target.requests.back() == 24.0)
+	assert(display.applied_refresh_rate == 0 and target.requests.size() == 6)
 	var settings := ConfigFile.new()
 	settings.set_value("display", "refresh_rate", NAN)
 	assert(preload("res://scripts/player_settings_migration.gd").apply(settings))

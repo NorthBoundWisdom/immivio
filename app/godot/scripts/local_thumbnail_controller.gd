@@ -7,7 +7,6 @@ const MediaFiles := preload("res://scripts/media_files.gd")
 var _context := ""
 var _pending := {}
 var _attempted := {}
-var _refresh_pending := false
 var _next_request := 0
 var _suspended := false
 
@@ -28,7 +27,6 @@ func cancel(menu: Node3D) -> void:
 	_pending.clear()
 	_attempted.clear()
 	_context = ""
-	_refresh_pending = false
 
 
 func tick(menu: Node3D) -> void:
@@ -49,9 +47,6 @@ func tick(menu: Node3D) -> void:
 		return
 	if menu.has_pointer_capture() or not menu._drag.is_empty() or absf(menu._fling) > 0.4:
 		return
-	if _refresh_pending:
-		_refresh_pending = false
-		menu.refresh()
 	var now := Time.get_ticks_msec()
 	if not _pending.is_empty():
 		if now - int(_pending.started) > 15000:
@@ -112,22 +107,17 @@ func receive(menu: Node3D, id: int, payload: String) -> bool:
 	var encoded := str(value.get("jpeg", ""))
 	if value.get("state") != "ready" or encoded.is_empty() or encoded.length() > 1048576:
 		return true
-	var image := Image.new()
-	if image.load_jpg_from_buffer(Marshalls.base64_to_raw(encoded)) != OK:
-		return true
-	if image.get_width() > 1280 or image.get_height() > 1280:
-		return true
 	var width := int(value.get("width", 0))
 	var height := int(value.get("height", 0))
 	if width <= 0 or height <= 0:
 		return true
 	var mode := Naming.complete(Naming.from_name(str(request.title)), width, height)
-	# A displayed-frame thumbnail may have arrived meanwhile; it has better layout metadata.
-	if (
-		not Cache.has(request.uri)
-		and Cache.store(
-			request.uri, Cache.preview_frame(image, mode, Vector2(width, height)), request.signature
+	if not Cache.has(request.uri):
+		Cache.queue_image(
+			request.uri,
+			Marshalls.base64_to_raw(encoded),
+			request.signature,
+			mode,
+			Vector2(width, height)
 		)
-	):
-		_refresh_pending = true
 	return true

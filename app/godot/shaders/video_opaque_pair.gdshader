@@ -27,6 +27,12 @@ void vertex() {
   eye_index = int(VIEW_INDEX);
   media_direction = VERTEX;
   VERTEX = VERTEX * focus_scale + focus_centre + (eye_index == 0 ? -focus_offset : focus_offset);
+  subtitle_patch_position = vec3(0.0);
+  subtitle_patch_eye = vec3(0.0);
+  if (subtitle_enabled && !separate_subtitles) {
+    subtitle_patch_position = (subtitle_world_to_patch * MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+    subtitle_patch_eye = (subtitle_world_to_patch * INV_VIEW_MATRIX * vec4(EYE_OFFSET, 1.0)).xyz;
+  }
 }
 
 void fragment() {
@@ -61,7 +67,7 @@ void fragment() {
       (outside_lens(media_direction) || outside_alignment(shown_uv)) ? vec3(0.0) : color_grade(rgb);
   if (!separate_subtitles) {
     if (subtitle_enabled) {
-      vec4 caption = projected_caption(media_direction, length(EYE_OFFSET) > 0.0 ? eye_index : -1);
+      vec4 caption = projected_caption();
       ALBEDO = caption.rgb + ALBEDO * (1.0 - caption.a);
     }
   }

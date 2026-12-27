@@ -267,6 +267,7 @@ func _run() -> void:
 	var pair := {"session_id": 7, "generation": 1, "source_epoch": 2, "mpv_source_handle": 9}
 	for delay in [0.75, -0.25]:
 		cue_state.clear(true)
+		cue_state.set_delay(delay)
 		var snapshot := {
 			"session_id": 7,
 			"sequence": 1,

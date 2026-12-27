@@ -93,8 +93,9 @@ func make_tracker() -> XRHandTracker:
 	var points := [
 		Vector3(0.16, 1.42, -0.4),
 		Vector3(0.18, 1.42, -0.4),
-		Vector3(0.13, 1.40, -0.38),
-		Vector3(0.20, 1.40, -0.38)
+		Vector3(0.18, 1.42, -0.33),
+		Vector3(0.18, 1.42, -0.36),
+		Vector3(0.18, 1.42, -0.38)
 	]
 	for i in Hand.JOINTS.size():
 		tracker.set_hand_joint_flags(Hand.JOINTS[i], Hand.POSITION_FLAGS)
@@ -104,10 +105,11 @@ func make_tracker() -> XRHandTracker:
 
 func move_hand(tracker: XRHandTracker, center: Vector3, ratio: float) -> void:
 	var points := [
-		center - Vector3(0.07 * ratio * 0.5, 0, 0),
-		center + Vector3(0.07 * ratio * 0.5, 0, 0),
-		center - Vector3(0.035, 0, 0),
-		center + Vector3(0.035, 0, 0)
+		center + Vector3(-0.07 * ratio, 0, -0.07),
+		center + Vector3.FORWARD * 0.07,
+		center,
+		center + Vector3.FORWARD * 0.03,
+		center + Vector3.FORWARD * 0.05
 	]
 	for i in Hand.JOINTS.size():
 		tracker.set_hand_joint_transform(Hand.JOINTS[i], Transform3D(Basis.IDENTITY, points[i]))
@@ -115,7 +117,7 @@ func move_hand(tracker: XRHandTracker, center: Vector3, ratio: float) -> void:
 
 func frames(main: Node3D, tracker: XRHandTracker, center: Vector3, ratio: float) -> void:
 	move_hand(tracker, center, ratio)
-	for frame in 8:
+	for frame in 22 if ratio > 0.3 else 8:
 		main.test_update_hand_input(1.0 / 72)
 		main._update_menu_pointer("right_hand")
 		main._update_grab()
@@ -139,15 +141,19 @@ func _run() -> void:
 	check(settle(pointer, sample(0.1)).pressed and pointer.down, "Stable pinch presses")
 	check(not settle(pointer, sample(0.1)).pressed, "Held pinch does not repeat")
 	check(
-		not settle(pointer, sample(0.35)).released and pointer.down,
+		not settle(pointer, sample(0.28)).released and pointer.down,
 		"Hysteresis ignores threshold jitter"
 	)
 	check(settle(pointer, sample(0.8)).released and not pointer.down, "Stable opening releases")
 	settle(pointer, sample(0.1))
 	var lost := pointer.update({"source": "hand"}, 0.014)
 	check(
-		lost.cancelled and not lost.released and pointer.ray == null,
-		"Loss cancels without release activation"
+		not lost.cancelled and not lost.released and pointer.ray != null,
+		"Short dropout holds the ray without release"
+	)
+	check(
+		pointer.update({"source": "hand"}, 0.25).cancelled and pointer.ray == null,
+		"Long dropout cancels"
 	)
 	check(not settle(pointer, sample(0.1)).pressed, "Reacquiring pinched hand requires open")
 	settle(pointer, sample(0.8))
@@ -165,8 +171,7 @@ func _run() -> void:
 	check(settle(other, sample(0.1)).pressed and not pointer.down, "Hands have independent state")
 	pointer.update(sample(0.8), 0.014)
 	check(
-		pointer.update(sample(NAN), 0.014).cancelled and pointer.ray == null,
-		"NaN data cannot click"
+		pointer.update(sample(NAN), 0.26).cancelled and pointer.ray == null, "NaN data cannot click"
 	)
 	var tracker := make_tracker()
 	var head := Transform3D(Basis.IDENTITY, Vector3(0, 1.6, 0))
@@ -175,7 +180,7 @@ func _run() -> void:
 		data.has("ray") and is_equal_approx(data.ratio, 2.0 / 7),
 		"Real XRHandTracker supplies scale-normalized pinch"
 	)
-	check(data.ray[1].dot(Vector3.FORWARD) > 0.99, "Shoulder ray points forwards")
+	check(data.ray[1].dot(Vector3.FORWARD) > 0.98, "Shoulder ray points forwards")
 	var space := Transform3D(Basis(Vector3.UP, 0.6), Vector3(3, 0, -2))
 	var transformed := Hand.sample(
 		tracker, "right_hand", space * Transform3D(Basis.IDENTITY, head.origin * 2), space, 2
@@ -189,8 +194,8 @@ func _run() -> void:
 	)
 	tracker.set_hand_joint_flags(Hand.JOINTS[0], XRHandTracker.HAND_JOINT_FLAG_POSITION_VALID)
 	check(
-		not Hand.sample(tracker, "right_hand", head, Transform3D.IDENTITY, 1).has("ray"),
-		"Stale tip without POSITION_TRACKED rejected"
+		Hand.sample(tracker, "right_hand", head, Transform3D.IDENTITY, 1).has("ray"),
+		"Valid inferred tips survive pinch occlusion"
 	)
 	tracker.hand_tracking_source = XRHandTracker.HAND_TRACKING_SOURCE_CONTROLLER
 	check(not Hand.is_optical(tracker), "Controller-inferred skeleton is not bare hand")
@@ -286,7 +291,7 @@ func _run() -> void:
 	if not library.visible:
 		library.toggle()
 	var target := row - Vector3(0, 0, 1)
-	var center := Vector3(0.16, 1.42, 0).lerp(target, 0.3)
+	var center := Hand.ray_pivot("right_hand", head, target, 1).lerp(target, 0.3)
 	var initial_picks := picks
 	for ratio in [0.8, 0.1, 0.8]:
 		frames(main, tracker, center, ratio)

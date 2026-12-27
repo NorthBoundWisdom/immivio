@@ -1,6 +1,6 @@
 extends RefCounted
 ## Shared validation for disk preferences and UI input.
-const STEPS := [5, 10, 15, 20, 30, 60]
+const STEPS := [1, 2, 5, 10, 15, 20, 30, 60]
 const VOLUME_MIN := 0.0
 const VOLUME_MAX := 130.0
 const VOLUME_DEFAULT := 100.0

@@ -1,12 +1,14 @@
 extends RefCounted
 
-const NAMES := ["Standard", "Enhanced", "High"]
-const SCALES := [1.0, 1.1, 1.25]
+const NAMES := ["Standard", "Enhanced", "High", "×1.33", "×1.5"]
+const SCALES := [1.0, 1.1, 1.25, 4.0 / 3.0, 1.5]
 ## -1 follows the device tier: Standard on low-end GPUs, Enhanced elsewhere.
 const AUTO := -1
 const DEFAULT := AUTO
 const TIER_DEFAULT := 1
-const MSAA := [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X]
+const MSAA := [
+	Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X, Viewport.MSAA_4X, Viewport.MSAA_4X
+]
 const FLAT_MSAA := MSAA
 const SHARPNESS := [0.0, 0.2, 0.4, 0.6]
 const SHARPNESS_NAMES := ["Off", "Low", "Medium", "High"]
@@ -62,3 +64,41 @@ static func output_width(choice: int, low_end: bool) -> int:
 	if choice != AUTO_OUTPUT:
 		return choice
 	return LOW_END_OUTPUT_WIDTH if low_end else 0
+
+
+const SUPERSAMPLING_NAMES := ["Off", "Normal", "Quality"]
+const DEFAULT_SUPERSAMPLING := 1
+
+
+static func default_supersampling(low_end: bool) -> int:
+	return 0 if low_end else DEFAULT_SUPERSAMPLING
+
+
+static func load_supersampling(settings: ConfigFile, low_end: bool = false) -> int:
+	return clampi(
+		int(settings.get_value("video", "supersampling", default_supersampling(low_end))),
+		0,
+		SUPERSAMPLING_NAMES.size() - 1
+	)
+
+
+static func eye_buffer_base(xr: XRInterface = XRServer.primary_interface) -> Vector2i:
+	if xr == null or not xr.is_initialized() or not ("render_target_size_multiplier" in xr):
+		return Vector2i.ZERO
+	var scale := float(xr.render_target_size_multiplier)
+	var size := xr.get_render_target_size()
+	if not is_finite(scale) or scale <= 0.0 or size.x <= 0.0 or size.y <= 0.0:
+		return Vector2i.ZERO
+	return Vector2i(roundi(size.x / scale), roundi(size.y / scale))
+
+
+static func scale_label(choice: int, base: Vector2i, low_end: bool) -> String:
+	var label: String = (
+		preload("res://scripts/i18n.gd").t("Auto")
+		if choice == AUTO
+		else preload("res://scripts/i18n.gd").t(NAMES[choice])
+	)
+	if base.x > 0 and base.y > 0:
+		var factor := render_scale(choice, low_end)
+		label += " · %d × %d" % [roundi(base.x * factor), roundi(base.y * factor)]
+	return label

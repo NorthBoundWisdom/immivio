@@ -390,10 +390,10 @@ func _run() -> void:
 	check(
 		(
 			memory.entries.size() == 128
-			and memory.lookup("file:///movie_0.mp4").is_empty()
-			and not memory.lookup("file:///movie_128.mp4").is_empty()
+			and read_again().lookup("file:///movie_0.mp4") == mode
+			and read_again().lookup("file:///movie_128.mp4") == mode
 		),
-		"Oldest updated mode is evicted at the fixed limit"
+		"Overflow pages preserve old and new movies"
 	)
 	check(read_again().entries.size() == 128, "Bounded map survives reload")
 	# A real Video instance exercises restore before native open and live eye swap.

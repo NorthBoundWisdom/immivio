@@ -273,6 +273,11 @@ func _run() -> void:
 		var path := OS.get_user_data_dir().path_join("poster-%d.jpg" % size.x)
 		poster.save_jpg(path)
 		platform.answer(poster_request, {"path": path})
+		for frame_index in 300:
+			await process_frame
+			menu.test_step(0.0)
+			if b.cover(menu.rows[0]) != null:
+				break
 		var images := row_images(menu)
 		var texture: Texture2D = b.cover(menu.rows[0])
 		check(

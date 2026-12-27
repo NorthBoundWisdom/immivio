@@ -23,6 +23,11 @@ class Host:
 	extends RefCounted
 	var opens: Array = []
 	var revisions: Array = []
+	var forward := false
+
+	func seek_forward_keyframe(_id: int, enabled: bool) -> void:
+		forward = enabled
+
 	var pair: Dictionary = {}
 
 	func mpv_supported() -> bool:
@@ -178,6 +183,14 @@ func _run() -> void:
 		bridge.opens.back() == [uri, 12000, false],
 		"Initial and resumed opening propagate keyframe mode to Android"
 	)
+	for step in [1000, -2000, 3000, 5000, -5000]:
+		video.control.observe(15000, 60000)
+		video.seek_relative(step)
+		check(
+			bridge.forward == (step >= 3000) and bridge.revisions.back()[2] == (absi(step) < 3000),
+			"Relative seek direction and precision %d" % step
+		)
+		clear_pending(video)
 	var timeline := Player.new()
 	timeline.state_provider = func():
 		return {

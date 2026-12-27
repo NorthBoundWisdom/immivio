@@ -2,6 +2,11 @@ extends Node
 ## Live soft-caption patch, composed in the video's spherical coordinates like tool_subembed.
 ## Only cue changes redraw the canvas. Distance/pose changes update shader parameters.
 const PATCH_SIZE := 700
+const PROJECTION_RADIUS := 50.0
+const SubtitleDepth := preload("res://scripts/subtitle_depth.gd")
+var plane_pose := Transform3D.IDENTITY
+var fade: ColorRect
+var _opacity := 1.0
 var viewport: SubViewport
 var label: Label
 var _text := ""
@@ -35,6 +40,8 @@ func _ready() -> void:
 	vertical_text.size = Vector2(PATCH_SIZE, PATCH_SIZE)
 	vertical_text.visible = false
 	viewport.add_child(vertical_text)
+	fade = preload("res://scripts/subtitle_canvas_fade.gd").new()
+	viewport.add_child(fade)
 
 
 func clear(target: ShaderMaterial) -> void:
@@ -49,18 +56,28 @@ func update_patch(
 	distance: float,
 	ipd: float,
 	vertical: bool = false,
-	text_size: float = 1.0
+	text_size: float = 1.0,
+	surface_pose := Transform3D.IDENTITY,
+	viewer_position := Vector3.ZERO,
+	world_scale := 1.0
 ) -> void:
 	if not viewport or not caption.visible or caption.text.is_empty():
 		clear(target)
 		return
 	if (
 		_text != caption.text
+		or not is_equal_approx(_opacity, caption.modulate.a)
 		or _vertical != vertical
 		or not is_equal_approx(_size, text_size)
 		or _ink != Color(caption.modulate, 1.0)
 		or _edge != Color(caption.outline_modulate, 1.0)
 	):
+		_opacity = caption.modulate.a
+		fade.set_opacity(_opacity)
+		label.text = ""
+		if label.has_theme_constant_override("line_spacing"):
+			label.remove_theme_constant_override("line_spacing")
+		label.size = Vector2(PATCH_SIZE - 80, PATCH_SIZE - 80)
 		_ink = Color(caption.modulate, 1.0)
 		_edge = Color(caption.outline_modulate, 1.0)
 		label.add_theme_color_override("font_color", _ink)
@@ -93,7 +110,14 @@ func update_patch(
 				)
 				if needed <= available.y or pixels <= 1:
 					break
-				pixels -= 1
+				pixels = maxi(1, mini(pixels - 1, floori(pixels * sqrt(available.y / needed))))
+			if label.get_minimum_size().y > available.y and label.get_line_count() > 1:
+				var excess := ceili(
+					(label.get_minimum_size().y - available.y + 4) / (label.get_line_count() - 1)
+				)
+				label.add_theme_constant_override(
+					"line_spacing", label.get_theme_constant("line_spacing") - excess
+				)
 			label.size = Vector2(available.x, maxf(available.y, label.get_minimum_size().y))
 			var fit := minf(
 				1.0, available.y / (label.size.y + 2 * label.get_theme_constant("outline_size"))
@@ -102,18 +126,51 @@ func update_patch(
 			label.position = (Vector2(PATCH_SIZE, PATCH_SIZE) - label.size * fit) / 2
 
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-	target.set_shader_parameter("subtitle_opacity", caption.modulate.a)
+	plane_pose = projection_plane(surface_pose, anchor, distance, viewer_position, world_scale)
+	target.set_shader_parameter("subtitle_world_to_patch", plane_pose.affine_inverse())
 	target.set_shader_parameter("subtitle_texture", viewport.get_texture())
 	target.set_shader_parameter("subtitle_enabled", true)
 	target.set_shader_parameter("subtitle_anchor_inverse", anchor.transposed())
-	# Total angular disparity between eyes. The shader centres the pair on the anchor.
+	# Retain the angular measurement for diagnostics and existing render probes.
 	target.set_shader_parameter("subtitle_parallax", 2.0 * atan(ipd / (2.0 * distance)))
 
 
-static func runtime_ipd() -> float:
+static func projection_plane(
+	surface_pose: Transform3D,
+	anchor: Basis,
+	distance: float,
+	viewer_position: Vector3,
+	world_scale: float = 1.0
+) -> Transform3D:
+	# Move the reference plane along its central viewing ray: preserve its video position,
+	# orientation and angular size through zoom, while giving it an actual distance in metres.
+	# Viewer orientation is deliberately absent; turning the head never moves the anchor.
+	var reference_basis := surface_pose.basis * anchor
+	var reference_center := (
+		surface_pose.origin + reference_basis * Vector3.FORWARD * PROJECTION_RADIUS
+	)
+	var offset := reference_center - viewer_position
+	var scale := (
+		SubtitleDepth.distance(distance) * maxf(world_scale, 0.0001) / maxf(offset.length(), 0.0001)
+	)
+	return Transform3D(
+		reference_basis.scaled(Vector3.ONE * PROJECTION_RADIUS * scale),
+		viewer_position + offset * scale
+	)
+
+
+## The vector from the displayed left eye to the right, including head yaw and roll.
+static func runtime_eye_vector(origin := Transform3D.IDENTITY) -> Vector3:
 	var xr := XRServer.primary_interface
 	if xr and xr.is_initialized() and xr.get_view_count() == 2:
-		var left := xr.get_transform_for_view(0, Transform3D.IDENTITY)
-		var right := xr.get_transform_for_view(1, Transform3D.IDENTITY)
-		return left.origin.distance_to(right.origin) / maxf(XRServer.world_scale, 0.0001)
+		var left := xr.get_transform_for_view(0, origin)
+		var right := xr.get_transform_for_view(1, origin)
+		return right.origin - left.origin
+	return Vector3.ZERO
+
+
+static func runtime_ipd() -> float:
+	var eyes := runtime_eye_vector()
+	if not eyes.is_zero_approx():
+		return eyes.length() / maxf(XRServer.world_scale, 0.0001)
 	return 0.063  # Desktop preview; physical XR obtains the current runtime eye positions.

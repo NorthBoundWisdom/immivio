@@ -518,7 +518,10 @@
     "The video decoder did not return a frame.": "视频解码器未能输出画面。",
     "Video output was interrupted.": "视频输出中断。",
     "Video is %.2f fps. Hardware decoding at this size supports up to %.2f fps.": "视频帧率为 %.2f fps。硬件在此分辨率下最高支持 %.2f fps。",
-    "The video frame rate exceeds the hardware decoder limit at this size.": "视频帧率超过硬件在此分辨率下的解码上限。"
+    "The video frame rate exceeds the hardware decoder limit at this size.": "视频帧率超过硬件在此分辨率下的解码上限。",
+    "Supersampling": "超采样",
+    "Normal": "标准",
+    "Quality": "高质量"
   },
   "zh_Hant": {
     "Network media": "網路媒體",
@@ -1039,7 +1042,10 @@
     "The video decoder did not return a frame.": "影片解碼器未能輸出畫面。",
     "Video output was interrupted.": "影片輸出中斷。",
     "Video is %.2f fps. Hardware decoding at this size supports up to %.2f fps.": "影片影格率為 %.2f fps。硬體在此解析度下最高支援 %.2f fps。",
-    "The video frame rate exceeds the hardware decoder limit at this size.": "影片影格率超過硬體在此解析度下的解碼上限。"
+    "The video frame rate exceeds the hardware decoder limit at this size.": "影片影格率超過硬體在此解析度下的解碼上限。",
+    "Supersampling": "超取樣",
+    "Normal": "標準",
+    "Quality": "高品質"
   },
   "ja": {
     "Network media": "ネットワークメディア",
@@ -1560,6 +1566,9 @@
     "The video decoder did not return a frame.": "動画デコーダーからフレームが返りませんでした。",
     "Video output was interrupted.": "映像出力が中断されました。",
     "Video is %.2f fps. Hardware decoding at this size supports up to %.2f fps.": "動画は %.2f fps です。この解像度でのハードウェアデコードは最大 %.2f fps です。",
-    "The video frame rate exceeds the hardware decoder limit at this size.": "動画のフレームレートがこの解像度でのハードウェアデコーダーの上限を超えています。"
+    "The video frame rate exceeds the hardware decoder limit at this size.": "動画のフレームレートがこの解像度でのハードウェアデコーダーの上限を超えています。",
+    "Supersampling": "スーパーサンプリング",
+    "Normal": "標準",
+    "Quality": "高品質"
   }
 }

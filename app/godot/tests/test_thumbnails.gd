@@ -190,6 +190,11 @@ func _run() -> void:
 	)
 	menu._cancel_covers()
 	Thumbnails.store(cover, wide)
+	for frame_index in 300:
+		await process_frame
+		menu.test_step(0.0)
+		if Thumbnails.texture(cover) != null:
+			break
 	var server_picture := menu._picture(menu.rows[0])
 	check(
 		server_picture == Thumbnails.texture(cover),

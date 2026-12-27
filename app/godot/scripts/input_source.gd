@@ -22,6 +22,8 @@ func controller_allowed(hand: String) -> bool:
 		return false
 	if host.input_coordinator.volume_controls or not input_focused():
 		return false
+	if host.input_coordinator.presence.blocks_hand_route(hand):
+		return false
 	if holding_controller(hand):
 		return controller_ray(hand) != null
 	# Query current data too: XR input signals may arrive before our process callback.
@@ -33,6 +35,9 @@ func controller_allowed(hand: String) -> bool:
 
 
 func holding_controller(hand: String) -> bool:
+	var host := _host_ref.get_ref() as Node3D
+	if is_instance_valid(host) and host.input_coordinator.presence.engaged(hand):
+		return true
 	return HandPointer.holds_controller(
 		XRServer.get_tracker(hand) as XRPositionalTracker, _hand_tracker(hand)
 	)
@@ -64,6 +69,8 @@ func ray(hand: String) -> Variant:
 				return [head.origin, -head.basis.z]
 		return null
 	if host.input_coordinator.volume_controls:
+		return null
+	if host.input_coordinator.presence.blocks_hand_route(hand):
 		return null
 	if holding_controller(hand):
 		return controller_ray(hand)

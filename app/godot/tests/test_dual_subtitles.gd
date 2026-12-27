@@ -81,6 +81,8 @@ func _run() -> void:
 	video.media.last_pair = pair
 	video.test_set_waiting_for_frame(false)
 	video.panel.visible = true
+	video.subtitles.set_delay(0.5)
+	video.dual_subtitles.state.set_delay(0.5)
 	var sample := {
 		"session_id": video.media.session_id,
 		"generation": video.media.generation,

@@ -318,6 +318,7 @@ func _ready() -> void:
 	add_child(video)
 	screen_layout.restore()
 	_update_thumbnail_protection()
+	video_layers.supersampling = Quality.load_supersampling(settings, low_end_gpu)
 	video.sharpness = Quality.load_sharpness(settings, low_end_gpu)
 	video.view_camera = camera
 	display.set_foveation(int(settings.get_value("video", "foveation", 0)))

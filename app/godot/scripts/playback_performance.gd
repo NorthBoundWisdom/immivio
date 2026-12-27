@@ -46,20 +46,18 @@ static func video_rate(fps: float, available: Array, cap: float) -> float:
 	if not is_finite(fps) or fps < 10 or fps > 130:
 		return 0.0
 	var rates: Array = available.filter(
-		func(r):
-			return (
-				(r is int or r is float)
-				and is_finite(float(r))
-				and float(r) >= 59.5
-				and float(r) <= cap + 0.5
-			)
+		func(r): return (r is int or r is float) and is_finite(float(r)) and float(r) >= 71.5
 	)
 	rates.sort()
+	if rates.is_empty():
+		return 0.0
+	var top := float(rates.back())
+	rates = rates.filter(func(r): return float(r) <= cap + 0.5)
 	for rate in rates:
 		var repeats := roundf(float(rate) / fps)
 		if repeats >= 1 and absf(float(rate) - repeats * fps) <= float(rate) * 0.005:
 			return float(rate)
-	return float(rates[-1]) if cap > 90.5 and not rates.is_empty() else 0.0
+	return float(rates[-1]) if not rates.is_empty() and (cap > 90.5 or cap >= top - 0.5) else 0.0
 
 
 func tick(demand: bool, rate: float, now_ms: int) -> Dictionary:

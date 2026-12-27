@@ -41,6 +41,7 @@ var loaded_page := 0
 var generation := 0
 var pending := {}
 var labels := {}
+const Images := preload("res://scripts/thumbnail_cache.gd")
 var covers := {}
 var textures := {}
 var failed_covers := {}
@@ -226,6 +227,8 @@ func receive(id: int, payload: String) -> bool:
 	if data.get("state") != "ready":
 		if expected.action == "cover":
 			failed_covers[expected.scene_id] = true
+			menu.repaint_nodes()
+			return true
 		else:
 			menu.status = str(data.get("error", "Server unavailable"))
 		menu.refresh()
@@ -306,6 +309,8 @@ func receive(id: int, payload: String) -> bool:
 			covers[str(expected.server_id) + "/" + str(expected.scene_id)] = str(
 				data.get("path", "")
 			)
+			menu.repaint_nodes()
+			return true
 		"remove":
 			var removed := str(expected.server_id)
 			saved = saved.filter(
@@ -1513,14 +1518,17 @@ func cover(row: Dictionary) -> Texture2D:
 	if textures.has(key):
 		return textures[key]
 	if covers.has(key):
-		var image := Image.new()
-		if image.load(str(covers[key])) == OK:
-			var texture := ImageTexture.create_from_image(image)
+		var path := str(covers[key])
+		if path.is_empty() or Images.failed(path):
+			failed_covers[id] = true
+			covers.erase(key)
+			return null
+		var texture := Images.cover_texture(path)
+		if texture:
 			if textures.size() >= 24:
 				textures.erase(textures.keys()[0])
 			textures[key] = texture
-			return texture
-		covers.erase(key)
+		return texture
 	var active: Array = pending.values().filter(func(p): return p.action == "cover")
 	if (
 		menu.visible
@@ -1579,7 +1587,10 @@ func tile(target: int, row: Dictionary, center: Vector2) -> void:
 		menu._show_picture(picture, texture)
 		fit_picture(picture, texture, Vector2(menu.TILE_SIZE.x - .022, menu.TILE_SIZE.y - .078))
 	else:
-		menu._icon(str(row.get("icon", "video")), Vector3(0, 0.026, 0.006), 0.064, menu.MUTED, node)
+		var fallback: Node3D = menu._icon(
+			str(row.get("icon", "video")), Vector3(0, 0.026, 0.006), 0.064, menu.MUTED, node
+		)
+		menu.watch_picture(row, node, picture, fallback, picture.mesh.size)
 	menu._tips[target] = str(row.title)
 	var title: Label3D = menu._label(
 		menu._fit_title(str(row.title), "", 0.265, 22), Vector3(0, -.077, .006), 22, node
@@ -1882,7 +1893,10 @@ func _draw_home() -> void:
 			menu._show_picture(frame, texture)
 			fit_picture(frame, texture, Vector2(0.18, 0.14))
 		else:
-			menu._icon("video", Vector3(-0.5, 0, 0.005), 0.055, menu.MUTED, node)
+			var fallback: Node3D = menu._icon(
+				"video", Vector3(-0.5, 0, 0.005), 0.055, menu.MUTED, node
+			)
+			menu.watch_picture(row, node, frame, fallback, frame.mesh.size)
 		var title: Label3D = menu._label(
 			menu._fit_title(str(item.get("title", "Video")), "", 0.70, 23),
 			Vector3(-0.37, 0.041, 0.005),
@@ -1982,6 +1996,8 @@ func _draw_detail() -> void:
 	if texture:
 		menu._show_picture(panel, texture)
 		fit_picture(panel, texture, Vector2(0.32, 0.38))
+	else:
+		menu.watch_picture({"scene": detail}, panel, panel, null, Vector2(0.32, 0.38))
 	var description: Label3D = menu._label(
 		str(detail.get("description", "")).left(100), Vector3(-0.3, -0.265, 0.004), 14
 	)

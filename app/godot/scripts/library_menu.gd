@@ -250,6 +250,9 @@ var scroll := 0.0  # first visible line; fractional while moving, settles on a w
 var _drag := {}  # hand, target, start_y, start_scroll, moved, last, at_us, velocity
 var _fling := 0.0  # lines per second left by a released drag
 var _stick_ms := -1000  # last thumbstick scroll; the list settles once the stick is released
+var _drawn_first := 0
+var _picture_revision := -1
+var _repaint_nodes := {}
 var _list: Node3D  # drawn rows; moved for fractional scrolling
 var _bar_thumb: MeshInstance3D
 var focus_index := 0  # Desktop keyboard preview only.
@@ -588,6 +591,9 @@ func stick_scroll(y: float, delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+	Thumbnails.poll()
+	if visible and _picture_revision != Thumbnails.revision:
+		repaint_nodes()
 	local_thumbnails.tick(self)
 	if visible:
 		remember_browse()
@@ -645,7 +651,7 @@ func _can_redraw_list() -> bool:
 		and choices.opened.is_empty()
 		and not subtitle_picker.active
 		and file_actions.modal.is_empty()
-		and section != Section.MEDIA_SERVER
+		and (section != Section.MEDIA_SERVER or server_browser.view in ["scenes", "libraries"])
 	)
 
 
@@ -653,6 +659,15 @@ func _can_redraw_list() -> bool:
 ## tabs, header and footer, hide the pointer reticle and invalidate the XR layer every line,
 ## which flashes long lists such as the credits while they scroll.
 func _redraw_list() -> void:
+	if (
+		section in [Section.LOCAL, Section.MEDIA_SERVER, Section.SMB, Section.DLNA]
+		and not account_panel.active()
+	):
+		if section == Section.MEDIA_SERVER:
+			server_browser.prioritize_covers()
+		_draw_rows(_adopt_rows())
+		_update_highlights()
+		return
 	var stale: Array[Node] = [_list]
 	if is_instance_valid(_bar_thumb):
 		stale.append(_bar_thumb)
@@ -901,9 +916,19 @@ func _settings_rows() -> Array[Dictionary]:
 			out.append(_cache_row())
 		DISPLAY_TAB:
 			out.append(_group("Picture"))
-			var quality_choices: Array = [{"value": Quality.AUTO, "label": "Auto"}]
-			for i in Quality.SCALES.size():
-				quality_choices.append({"value": i, "label": Quality.NAMES[i]})
+			var quality_choices: Array = []
+			for i in range(Quality.AUTO, Quality.SCALES.size()):
+				quality_choices.append(
+					{
+						"value": i,
+						"label":
+						Quality.scale_label(
+							i,
+							settings.get("eye_base", Vector2i.ZERO),
+							settings.get("low_end", false)
+						)
+					}
+				)
 			out.append(
 				_choice_row(
 					"Display quality",
@@ -929,6 +954,18 @@ func _settings_rows() -> Array[Dictionary]:
 						rate_choices.size() <= 4
 					)
 				)
+			var filters: Array = []
+			for i in Quality.SUPERSAMPLING_NAMES.size():
+				filters.append({"value": i, "label": Quality.SUPERSAMPLING_NAMES[i]})
+			out.append(
+				_choice_row(
+					"Supersampling",
+					"supersampling",
+					settings.get("supersampling", 1),
+					filters,
+					true
+				)
+			)
 			var sharpness_choices: Array = []
 			for i in Quality.SHARPNESS.size():
 				sharpness_choices.append(
@@ -1215,6 +1252,7 @@ func _poll_cache_usage() -> void:
 
 
 func _exit_tree() -> void:
+	Thumbnails.finish()
 	keyboard_draft.close()
 	local_thumbnails.cancel(self)
 	browse_memory.flush()
@@ -1466,7 +1504,7 @@ func _choose(row: Dictionary) -> void:
 		_confirm = ""
 		_cancel_covers()
 		local_thumbnails.cancel(self)
-		Thumbnails.clear()
+		Thumbnails.clear_in_background()
 		_cache_revision += 1
 		_cache_usage = null
 		refresh()
@@ -1781,6 +1819,7 @@ func _clear_content_layout(keep_navigation: bool) -> void:
 
 
 func _draw() -> void:
+	_repaint_nodes.clear()
 	var navigation_key := I18n.language + str(playback_browser)
 	var keep_navigation := (
 		navigation_key == _drawn_navigation_key
@@ -2131,12 +2170,43 @@ func _header_title() -> String:
 	return ""
 
 
-func _draw_rows() -> void:
+## Retain rows that overlap the new window. Their hit targets follow the slot,
+## while texture bindings remain attached to the same media item.
+func _adopt_rows() -> Dictionary:
+	var first := _first_line() * _cols()
+	var shift := _first_line() - _drawn_first
+	var kept := {}
+	var tips := {}
+	for i in range(_buttons.size() - 1, -1, -1):
+		var button: Dictionary = _buttons[i]
+		if not _list.is_ancestor_of(button.node):
+			continue
+		var index: int = _drawn_first * _cols() + button.target - ROW_BASE
+		var tip: String = _tips.get(button.target, "")
+		_tips.erase(button.target)
+		_buttons.remove_at(i)
+		if index < first or index >= mini(first + _drawn_slots(), rows.size()):
+			_repaint_nodes.erase(button.node.get_instance_id())
+			button.node.free()
+			continue
+		button.target = ROW_BASE + index - first
+		button.rect.position.y += shift * _pitch()
+		button.node.position.y += shift * _pitch()
+		kept[index] = button
+		if not tip.is_empty():
+			tips[button.target] = tip
+	_tips.merge(tips, true)
+	return kept
+
+
+func _draw_rows(adopt: Variant = null) -> void:
 	choices.begin(str([section, tab]))
-	_list = Node3D.new()
-	add_child(_list)
-	_decorations.append(_list)
-	_bar_thumb = null
+	if adopt == null:
+		_list = Node3D.new()
+		add_child(_list)
+		_decorations.append(_list)
+		_bar_thumb = null
+	_drawn_first = _first_line()
 	var first := _first_line() * _cols()
 	var row_top: float = (
 		server_browser.list_top()
@@ -2144,6 +2214,9 @@ func _draw_rows() -> void:
 		else LIST_TOP
 	)
 	for i in range(first, mini(rows.size(), first + _drawn_slots())):
+		if adopt != null and adopt.has(i):
+			_buttons.append(adopt[i])
+			continue
 		var row: Dictionary = rows[i]
 		var k := i - first
 		if _grid():
@@ -2201,6 +2274,18 @@ func _draw_rows() -> void:
 				bool(row.get("stack_detail", false)),
 				picture
 			)
+			if (
+				section in [Section.LOCAL, Section.MEDIA_SERVER]
+				and not picture
+				and (
+					row.has("scene")
+					or row.has("library")
+					or row.has("container_node")
+					or row.get("icon") == "video"
+				)
+			):
+				var parent: MeshInstance3D = _buttons.back().node
+				watch_picture(row, parent, null, parent.get_child(1), Vector2(0.072, 0.052))
 			if bool(row.get("about_info", false)):
 				_buttons.back().enabled = false
 				_buttons.back()["keep_visible"] = true
@@ -2230,7 +2315,7 @@ func _draw_rows() -> void:
 					detail.modulate = Color.WHITE
 					title.text = str(row.title)
 					detail.text = str(row.detail)
-	if _max_scroll() > 0:
+	if _max_scroll() > 0 and adopt == null:
 		_draw_scrollbar(_bar_span())
 	elif rows.is_empty() and status.is_empty() and section != Section.NETWORK:
 		# Network media draws its own empty state with guidance; this one would sit under it.
@@ -2441,6 +2526,10 @@ func _tile(target: int, row: Dictionary, centre: Vector2) -> void:
 			node
 		)
 		glyph.material_override.render_priority = 13
+		if picture:
+			watch_picture(row, node, area, glyph, area_size)
+	if shown and not str(row.get("cover", "")).is_empty():
+		watch_picture(row, node, area, null, area_size)
 	if selecting or (file_actions.editing and not file_uri.is_empty()):
 		var marker := _icon(
 			"check" if marked else "circle", Vector3(-0.115, 0.095, 0.009), 0.035, ACCENT, node
@@ -2541,7 +2630,40 @@ func _tab_button(target: int, text: String, centre: Vector2, width: float, curre
 		label.modulate = NAV_IDLE
 
 
-## Draws [texture] inside [area]'s rounded shape instead of a square-cornered material.
+## Record only visible slots awaiting pixels. Scroll adoption keeps their bindings intact.
+func watch_picture(
+	row: Dictionary, parent: Node3D, area: MeshInstance3D, glyph: Node3D, size: Vector2
+) -> void:
+	_repaint_nodes[parent.get_instance_id()] = {
+		"row": row, "parent": parent, "area": area, "glyph": glyph, "size": size
+	}
+
+
+func repaint_nodes() -> void:
+	_picture_revision = Thumbnails.revision
+	for id in _repaint_nodes.keys():
+		var slot: Dictionary = _repaint_nodes[id]
+		if not is_instance_valid(slot.parent):
+			_repaint_nodes.erase(id)
+			continue
+		var texture := _picture(slot.row)
+		if texture == null:
+			continue
+		if not slot.area:
+			slot.area = _quad(slot.size, Vector3(-0.565, 0, 0.008), Color.WHITE, 14)
+			slot.parent.add_child(slot.area)
+		_show_picture(slot.area, texture)
+		if section == Section.MEDIA_SERVER:
+			server_browser.fit_picture(slot.area, texture, slot.size)
+		if slot.glyph:
+			slot.glyph.visible = false
+		if (
+			str(slot.row.get("cover", "")).is_empty()
+			or Thumbnails.texture(slot.row.cover) == texture
+		):
+			_repaint_nodes.erase(id)
+
+
 func _show_picture(area: MeshInstance3D, texture: Texture2D) -> void:
 	var surface: ShaderMaterial = area.material_override
 	surface.set_shader_parameter("surface_color", Color.WHITE)
@@ -2560,22 +2682,23 @@ func _picture(row: Dictionary) -> Texture2D:
 	if cover.is_empty():
 		return played
 	var cached := Thumbnails.texture(cover)
-	if cached:
-		_cache_cover_for_rows(cover, cached.get_image() if not played else null)
-	if not cached and not _covers.has(cover) and _covers.size() < 4:
+	if (
+		cached
+		and catalog
+		and catalog.has_method("set_cover")
+		and catalog.set_cover(str(row.get("uri", "")), cover)
+	):
+		catalog.save()
+	if (
+		not cached
+		and not Thumbnails.pending(cover)
+		and not Thumbnails.failed(Thumbnails.path_for(cover))
+		and not Thumbnails.has(cover)
+		and not _covers.has(cover)
+		and _covers.size() < 4
+	):
 		_fetch_cover(cover)
 	return cached if cached else played
-
-
-func _cache_cover_for_rows(cover: String, image: Image) -> void:
-	for row in rows:
-		if row.get("cover", "") != cover or str(row.get("uri", "")).is_empty():
-			continue
-		var uri := str(row.uri)
-		if image and not Thumbnails.has(uri):
-			Thumbnails.store(uri, image)
-		if catalog and catalog.has_method("set_cover") and catalog.set_cover(uri, cover):
-			catalog.save()
 
 
 func _fetch_cover(url: String) -> void:
@@ -2590,17 +2713,7 @@ func _fetch_cover(url: String) -> void:
 			request.queue_free()
 			if result != HTTPRequest.RESULT_SUCCESS or code != 200:
 				return
-			var image := Image.new()
-			if (
-				image.load_jpg_from_buffer(body) != OK
-				and image.load_png_from_buffer(body) != OK
-				and image.load_webp_from_buffer(body) != OK
-			):
-				return
-			if Thumbnails.store(url, image):
-				_cache_cover_for_rows(url, image)
-				if visible:
-					_draw()
+			Thumbnails.queue_image(url, body)
 	)
 	if request.request(url) != OK:
 		_covers.erase(url)
@@ -2988,7 +3101,7 @@ func activate_desktop() -> void:
 
 
 func paint_state_key() -> int:
-	return hash([status, scroll, editor])
+	return hash([status, scroll, editor, _picture_revision])
 
 
 func test_choose(row: Dictionary) -> void:

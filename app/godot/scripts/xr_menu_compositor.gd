@@ -3,6 +3,13 @@ extends Node3D
 ## No video geometry enters this viewport; no CPU image readback is performed.
 const UI_LAYER := 1 << 19
 const CAPTURE_SIZE := Vector2i(3072, 2048)
+var capture_size := CAPTURE_SIZE
+
+
+static func resolution(low_end: bool) -> Vector2i:
+	return Vector2i(2304, 1536) if low_end else CAPTURE_SIZE
+
+
 const PROCESSED_PLAYBACK_INTERVAL_MS := 40
 
 
@@ -105,6 +112,11 @@ var _session_state := Callable()
 func configure(
 	values: Array, view_camera: Camera3D, xr_enabled: bool, session_state: Callable = Callable()
 ) -> void:
+	capture_size = resolution(
+		preload("res://scripts/display_quality.gd").is_low_end_gpu(
+			RenderingServer.get_video_adapter_name()
+		)
+	)
 	menus = values
 	head = view_camera
 	_original_mask = head.cull_mask
@@ -132,7 +144,7 @@ func configure(
 	layer = OpenXRCompositionLayerQuad.new()
 	layer.visible = true
 	layer.quad_size = Vector2.ONE * .001
-	layer.android_surface_size = CAPTURE_SIZE
+	layer.android_surface_size = capture_size
 	layer.use_android_surface = true
 	layer.alpha_blend = true
 	layer.sort_order = 5
@@ -148,7 +160,7 @@ func configure(
 	head.get_parent().add_child(layer)
 	cylinder_layer = OpenXRCompositionLayerCylinder.new()
 	# Set the initial dimensions before enabling the Surface, as for the quad.
-	cylinder_layer.android_surface_size = CAPTURE_SIZE
+	cylinder_layer.android_surface_size = capture_size
 	cylinder_layer.use_android_surface = true
 	cylinder_layer.alpha_blend = true
 	cylinder_layer.sort_order = 5
@@ -161,7 +173,7 @@ func configure(
 
 func _create_capture() -> void:
 	viewport = SubViewport.new()
-	viewport.size = CAPTURE_SIZE
+	viewport.size = capture_size
 	viewport.transparent_bg = true
 	viewport.world_3d = get_world_3d()
 	# MSDF glyphs and analytic UI edges supply coverage at native UI resolution.
@@ -510,7 +522,7 @@ func _submit_capture(metadata: Dictionary) -> void:
 	if _texture_id <= 0:
 		return
 	var serial := presentations.stage(metadata)
-	_bridge.submitTexture(_texture_id, CAPTURE_SIZE.x, CAPTURE_SIZE.y, _generation, serial)
+	_bridge.submitTexture(_texture_id, capture_size.x, capture_size.y, _generation, serial)
 
 
 static func presented_pose(metadata: Dictionary, menu: Node3D) -> Transform3D:
@@ -744,7 +756,7 @@ func _update_bounds() -> void:
 	# reallocate the XR swapchain. New menu openings start with fresh bounds.
 	content_bounds = bounds if content_bounds.size == Vector2.ZERO else content_bounds.merge(bounds)
 	# Fixed swapchain dimensions; only the physical quad/camera bounds change.
-	var aspect := float(CAPTURE_SIZE.x) / CAPTURE_SIZE.y
+	var aspect := float(capture_size.x) / capture_size.y
 	var height := maxf(content_bounds.size.y, content_bounds.size.x / aspect)
 	var physical_size := Vector2(height * aspect, height)
 	var next_rect := Rect2(content_bounds.get_center() - physical_size / 2, physical_size)
@@ -996,7 +1008,7 @@ func snapshot() -> Dictionary:
 		),
 		"quad_scale":
 		[layer.global_basis.x.length(), layer.global_basis.y.length()] if layer else [],
-		"pixels_per_metre": CAPTURE_SIZE.x / surface_rect.size.x if surface_rect.size.x > 0 else 0,
+		"pixels_per_metre": capture_size.x / surface_rect.size.x if surface_rect.size.x > 0 else 0,
 		"font_msdf": bool(font.get("multichannel_signed_distance_field")) if font else false,
 		"curve_radius": active_menu.curve_radius if active_menu else 0.0,
 		"mode":

@@ -191,6 +191,14 @@ var _recover := false
 var _recover_ms := 0
 var _interruption_retried := false
 var _software_output := false
+const StallWatch := preload("res://scripts/playback_stall_watch.gd")
+const AudioRecovery := preload("res://scripts/audio_track_recovery.gd")
+var _stall_watch := StallWatch.new()
+var _audio_recovery := AudioRecovery.new()
+var _watch_session := 0
+var _watch_decoder := ""
+var _silent_output := false
+var _rescue_attempted := false
 var _waiting_first := false
 var _thumbnail_busy := false
 var _thumbnail_sequence := 0
@@ -557,6 +565,13 @@ func open_local(
 	_recover = false
 	_interruption_retried = false
 	_software_output = software
+	if _next_layout_override.is_empty():
+		_stall_watch.forget()
+		_silent_output = false
+		_rescue_attempted = false
+	_audio_recovery = AudioRecovery.new()
+	if PlatformMethods.supports(platform, "set_mpv_silent_output"):
+		platform.set_mpv_silent_output(_silent_output)
 	force_shader_output = shader_only or software
 	playback_error_detail = ""
 	# Alpha-packed and Alpha-wanted files say so in their names (PTMediaServer / DeoVR markers).
@@ -572,6 +587,7 @@ func open_local(
 	packed_alpha = packed_file
 	packed_alpha_forced = false
 	_layout_pending = null
+	mode_memory.register_usb_identity(uri, str(metadata.get("usb_identity", "")))
 	var saved_sync := mode_memory.lookup(uri) if restore_mode else {}
 	if not _next_layout_override.is_empty():
 		saved_sync = _next_layout_override.duplicate(true)
@@ -611,7 +627,10 @@ func open_local(
 	if not history_enabled:
 		_tracks_pending.erase("secondary_subtitle")
 	subtitle_delay_ms = int(saved_sync.get("subtitle_delay_ms", 0))
+	subtitles.set_delay(subtitle_delay_ms / 1000.0)
+	dual_subtitles.state.set_delay(subtitle_delay_ms / 1000.0)
 	audio_delay_ms = int(saved_sync.get("audio_delay_ms", 0))
+	_stall_watch.allow(absi(audio_delay_ms))
 	external_subtitle_uri = str(saved_sync.get("external_subtitle_uri", ""))
 	_pending_external_uri = external_subtitle_uri
 	if restore_mode:
@@ -678,7 +697,7 @@ func open_local(
 	if (
 		not (diagnostics != null and diagnostics.benchmark)
 		and _thumbnail_source(uri)
-		and (Thumbnails.is_preview(uri) or Thumbnails.texture(uri) == null)
+		and (Thumbnails.is_preview(uri) or not Thumbnails.has(uri))
 	):
 		_thumb_after_ms = 0
 	local_uri = uri
@@ -861,7 +880,7 @@ func checkpoint_playback() -> void:
 func clear_history() -> void:
 	if recent_files.clear_all() and not recent_files.save():
 		Log.record("recent_file_save_failed", {"error": recent_files.last_error})
-	_history_started = false
+	_history_started = not local_uri.is_empty()
 
 
 func remove_recent_history(uris: Array[String]) -> bool:
@@ -904,9 +923,10 @@ func _record_history(force: bool = false) -> void:
 			return
 		_history_started = true
 		recent_files.set_cover(local_uri, _library_cover)
-	recent_files.progress(local_uri, position_ms, control.duration_ms, media.state == "ended")
 	_history_save_ms = now + 5000
-	if not recent_files.save():
+	if not recent_files.save_progress(
+		local_uri, position_ms, control.duration_ms, media.state == "ended", force
+	):
 		Log.record("recent_file_save_failed", {"error": recent_files.last_error})
 
 
@@ -932,10 +952,11 @@ func _history_position_ms() -> int:
 	return clampi(int(float(pair.pts_us) / 1000.0), 0, 2147483647)
 
 
-func _request_revision(position_ms: int = -1, mode: String = "") -> void:
+func _request_revision(position_ms: int = -1, mode: String = "", forward: bool = false) -> void:
 	if not platform or not media.accepts(media.session_id):
 		return
 	_pending_revision = {
+		"forward": forward,
 		"stereo": stereo_sbs,
 		"position_ms": position_ms,
 		"top_bottom": stereo_sbs and top_bottom,
@@ -1037,6 +1058,11 @@ func _try_revision() -> void:
 	):
 		return
 	var request := _pending_revision
+	if PlatformMethods.supports(platform, "seek_forward_keyframe"):
+		platform.seek_forward_keyframe(
+			media.session_id,
+			request.get("forward", false) and request.seek_mode == SeekPolicy.SPEED
+		)
 	var id: int = platform.revise_mpv_video(
 		media.session_id,
 		request.stereo,
@@ -1310,6 +1336,7 @@ func _fallback_from_surface(
 	var alpha_forced := packed_alpha_forced
 	var position := resume_ms if resume_ms >= 0 else control.display_position_ms()
 	var playing := requested_play
+	var recording := _history_started
 	var remember := _remember_file
 	var permission := _file_permission_persisted
 	var pose := flat_pose
@@ -1350,6 +1377,7 @@ func _fallback_from_surface(
 		packed_alpha = alpha
 		packed_alpha_forced = alpha_forced
 		_remember_file = remember
+		_history_started = recording
 		_file_permission_persisted = permission
 		_track_choices = snapshot.track_choices.duplicate(true)
 		_tracks_pending = _track_choices.duplicate(true)
@@ -1646,6 +1674,9 @@ func set_sync_delay(key: String, value: float) -> bool:
 	if not platform.set_mpv_sync(media.session_id, sub, audio):
 		return false
 	subtitle_delay_ms = sub
+	subtitles.set_delay(subtitle_delay_ms / 1000.0)
+	dual_subtitles.state.set_delay(subtitle_delay_ms / 1000.0)
+	_stall_watch.allow(absi(audio - audio_delay_ms))
 	audio_delay_ms = audio
 	_clear_subtitle_text()
 	changed.emit()
@@ -1754,10 +1785,16 @@ func set_muted(enabled: bool) -> bool:
 
 ## Apply the selected audio track alongside the active software volume and mute state.
 func _apply_audio_track(track_id: int) -> bool:
-	if track_id < -1 or not platform or not media.accepts(media.session_id):
+	if (
+		track_id < -1
+		or not PlatformMethods.supports(platform, "set_mpv_audio")
+		or not media.accepts(media.session_id)
+	):
 		return false
 	if not platform.set_mpv_audio(media.session_id, track_id, volume, muted):
 		return false
+	if audio_track_id != track_id:
+		_stall_watch.reset()
 	audio_track_id = track_id
 	_audio_pending = false
 	changed.emit()
@@ -1768,6 +1805,7 @@ func _apply_audio_track(track_id: int) -> bool:
 func select_audio_track(track_id: int) -> bool:
 	if not _apply_audio_track(track_id):
 		return false
+	_audio_recovery.manual(track_id)
 	_remember_track("audio", track_id)
 	_clone_applied = true
 	prefer_clone_voice = clone_voice_track() > 0 and track_id == clone_voice_track()
@@ -1954,7 +1992,11 @@ func _clear_subtitle_text(reset_sequence: bool = false) -> void:
 
 
 func set_subtitle_track(track_id: int, remember: bool = true) -> bool:
-	if track_id < -1 or not platform or not media.accepts(media.session_id):
+	if (
+		track_id < -1
+		or not PlatformMethods.supports(platform, "set_mpv_subtitle")
+		or not media.accepts(media.session_id)
+	):
 		return false
 	if track_id > 0 and not subtitle_tracks().any(func(t): return int(t.id) == track_id):
 		return false
@@ -2177,7 +2219,10 @@ func _place_caption() -> void:
 		_caption_distance(),
 		ProjectedSubtitles.runtime_ipd(),
 		subtitle_direction == 1,
-		subtitle_size
+		subtitle_size,
+		subtitle_transform(),
+		view_camera.global_position if view_camera else panel.global_position,
+		XRServer.world_scale
 	)
 
 
@@ -2218,7 +2263,7 @@ func seek_relative(delta_ms: int) -> bool:
 	if not platform or not media.accepts(media.session_id):
 		return false
 	control.seek_relative(delta_ms)
-	_request_revision(control.target_ms)
+	_request_revision(control.target_ms, SeekPolicy.relative(seek_mode, delta_ms), delta_ms > 0)
 	return true
 
 
@@ -2262,7 +2307,7 @@ func set_stick_scrubbing(held: bool) -> void:
 func repeat_stick_seek(delta_ms: int) -> void:
 	var target := clampi(control.target_ms + delta_ms, 0, maxi(0, control.duration_ms - 1))
 	if stick_scrubbing and target != control.target_ms:
-		seek_absolute(target)
+		seek_relative(delta_ms)
 
 
 ## The current projection and layout as a lock.
@@ -2900,6 +2945,7 @@ func _on_state(id: int, payload: String) -> void:
 		_subtitle_loading = false
 	dual_subtitles.primary_changed()
 	_restore_track_choices()
+	recover_audio(details)
 	var size := str(details.get("file_size", ""))
 	if (
 		not BookmarkStore.integer(_bookmark_metadata.get("size", -1), 1, 9007199254740991)
@@ -2925,6 +2971,91 @@ func _on_state(id: int, payload: String) -> void:
 	if diagnostics:
 		diagnostics.record_state(report)
 	changed.emit()
+
+
+func recover_audio(details: Dictionary) -> void:
+	var recovery := _audio_recovery.observe(
+		details, audio_track_id, [], func(track): return str(track.get("language", "")).to_lower()
+	)
+	for candidate in recovery.get("choices", []):
+		if _apply_audio_track(candidate):
+			_clone_applied = true
+			Log.record("audio_track_recovery", {"reason": recovery.reason, "selected": candidate})
+			break
+		_audio_recovery.rejected(candidate)
+
+
+func check_playback_stall(now_ms: int) -> void:
+	if not platform or not media.accepts(media.session_id) or local_uri.is_empty():
+		return
+	var details: Dictionary = media.playback.get("details", {})
+	var decoder := str(details.get("hwdec_current", ""))
+	if media.session_id != _watch_session or decoder != _watch_decoder:
+		_watch_session = media.session_id
+		_watch_decoder = decoder
+		_stall_watch.reset()
+		_stall_watch.sample(false, false, NAN, now_ms)
+	var ready := (
+		requested_play
+		and not stick_scrubbing
+		and _pending_revision.is_empty()
+		and (
+			media.state in ["opening", "ready", "playing"]
+			or (_waiting_first and media.state == "paused")
+		)
+		and str(details.get("paused_for_cache", "no")) not in ["yes", "true"]
+		and str(details.get("eof_reached", "no")) not in ["yes", "true"]
+	)
+	var active := (
+		ready
+		and media.state == "playing"
+		and not _waiting_first
+		and not control.pending
+		and control.in_flight == 0
+		and str(details.get("paused", "yes")) in ["no", "false"]
+	)
+	var clock := str(details.get("position_seconds", ""))
+	var verdict := _stall_watch.sample(
+		active, ready and _waiting_first, float(clock) if clock.is_valid_float() else NAN, now_ms
+	)
+	if verdict.is_empty():
+		return
+	var at := (
+		control.display_position_ms()
+		if verdict == "no_picture"
+		else maxi(0, roundi(float(clock) * 1000))
+	)
+	var software := _software_output
+	var reopen := verdict == StallWatch.RECOVER
+	if verdict == "no_picture" and not _rescue_attempted:
+		_rescue_attempted = true
+		reopen = true
+		software = (
+			software
+			or (
+				not surface_requested
+				and PlatformMethods.supports(platform, "open_mpv_video_software")
+			)
+		)
+	elif verdict == StallWatch.STUCK:
+		if not software and PlatformMethods.supports(platform, "open_mpv_video_software"):
+			software = true
+			reopen = true
+		elif not _silent_output and PlatformMethods.supports(platform, "set_mpv_silent_output"):
+			_silent_output = true
+			reopen = true
+	Log.record("mpv_playback_stall", {"verdict": verdict, "position_ms": at, "software": software})
+	if reopen and not local_uri.begins_with("externalvideo://"):
+		_stall_watch.restarted(at / 1000.0)
+		if PlatformMethods.supports(platform, "probe_sound_output"):
+			platform.probe_sound_output(media.session_id)
+		_fallback_from_surface(local_uri, media.session_id, at, software, true)
+	else:
+		force_shader_output = true
+		var id := media.session_id
+		_on_error(id, JSON.stringify({"code": "MPV_PLAYBACK_STUCK"}))
+		if PlatformMethods.supports(platform, "close_mpv_video"):
+			platform.close_mpv_video(id)
 
 
 func _on_error(id: int, payload: String) -> void:
@@ -3089,6 +3220,16 @@ func _sync_subtitle_surface() -> void:
 				_faded_caption = preload("res://scripts/faded_caption.gd").new()
 				caption.add_child(_faded_caption)
 			faded = _faded_caption.show_caption(caption, _flat_caption_canvas)
+			if (
+				faded
+				and layer_shown
+				and not _flat_caption_canvas.fits_surface(
+					caption, subtitle_transform(), flat_caption_extent()
+				)
+			):
+				# Outside the video hole the caption must stay in the eye buffer.
+				_faded_caption.visible = false
+				faded = false
 		elif _faded_caption:
 			_faded_caption.visible = false
 		if geometry == Geometry.Geometry.FLAT:
@@ -3115,11 +3256,9 @@ func _sync_subtitle_surface() -> void:
 		_subtitle_surface.mesh = panel.mesh
 	_subtitle_surface.global_transform = subtitle_transform()
 	for key in [
-		"subtitle_opacity",
+		"subtitle_world_to_patch",
 		"subtitle_texture",
 		"subtitle_enabled",
-		"subtitle_anchor_inverse",
-		"subtitle_parallax",
 		"subtitle_patch_half_extent"
 	]:
 		_subtitle_material.set_shader_parameter(key, material.get_shader_parameter(key))
@@ -3336,6 +3475,7 @@ func _process(_delta: float) -> void:
 	if layer_controller:
 		layer_controller.tick(self)
 	_sync_subtitle_surface()
+	check_playback_stall(Time.get_ticks_msec())
 	if _can_loop():
 		seek_absolute(0)
 

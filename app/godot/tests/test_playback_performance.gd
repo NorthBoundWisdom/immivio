@@ -253,7 +253,7 @@ func run() -> void:
 	check(rates.selected == 72, "An unchanged video rate reapplies after changing its cap")
 	rates.update_playback_policy(true, true, true, false, 59.94, true, 5000)
 	rates.update_playback_policy(true, true, true, false, 59.94, true, 7000)
-	check(rates.selected == 60, "Opt-in matching can select 60 Hz for a 59.94 fps movie")
+	check(rates.selected == 72, "Quest 2 avoids flickering 60 Hz for a 59.94 fps movie")
 	rates.set_refresh_matching(false)
 	check(rates.selected == 90, "Turning matching off immediately restores the chosen fixed rate")
 	var overlay_rates := Rates.new()

@@ -50,6 +50,9 @@ func _library_settings() -> Dictionary:
 		"output_width": Quality.load_output_choice(host.settings),
 		"show_fps": host.fps_overlay != null and host.fps_overlay.visible,
 		"display_quality": host.display_quality,
+		"eye_base": Quality.eye_buffer_base(host.display.xr),
+		"low_end": host.low_end_gpu,
+		"supersampling": host.video_layers.supersampling,
 		"refresh_rate":
 		host.display.closest_refresh_rate(refresh_rates, host.display.preferred_refresh_rate),
 		"refresh_rates": refresh_rates,
@@ -195,6 +198,10 @@ func _on_setting_changed(key: String, value: Variant) -> void:
 			host.display_quality = clampi(int(value), Quality.AUTO, Quality.SCALES.size() - 1)
 			# Apply at next startup: live OpenXR resizing fails to free GLES3 targets on Quest.
 			host.settings.set_value("video", "display_quality", host.display_quality)
+			host.settings.save(host.settings_path)
+		"supersampling":
+			host.video_layers.supersampling = clampi(int(value), 0, 2)
+			host.settings.set_value("video", "supersampling", host.video_layers.supersampling)
 			host.settings.save(host.settings_path)
 		"sharpness":
 			host.video.sharpness = float(value)

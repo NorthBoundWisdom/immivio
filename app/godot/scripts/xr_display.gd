@@ -263,6 +263,14 @@ func update_playback_policy(
 	playback_key: String = "",
 	engine_fps: float = 0.0
 ) -> void:
+	set_scene_key(playback_key)
+	set_scale_allowed(not visible or layer)
+	if not preview and xr and xr.is_initialized():
+		note_frame(
+			Time.get_ticks_usec(),
+			xr.display_refresh_rate,
+			engine_fps > 0 and (not visible or playing)
+		)
 	var rate := preferred_refresh_rate
 	var protected := performance.check_refresh_load(
 		playback_key,
@@ -276,7 +284,7 @@ func update_playback_policy(
 		rate = minf(rate, 90.0)
 	if match_video_rate:
 		var available := available_refresh_rates()
-		var cap := minf(rate, 90.0) if low_end or not layer else rate
+		var cap := playback_cap(rate, available, low_end, layer, climb_enabled)
 		rate = performance.video_rate(fps, available, cap) if playing else 0.0
 		if rate <= 0:
 			rate = closest_refresh_rate(available, minf(72.0, preferred_refresh_rate))
@@ -286,6 +294,8 @@ func update_playback_policy(
 	)
 	var changes := performance.tick(demand, rate, now_ms)
 	if changes.has("high"):
+		_climb = 0
+		_short_windows = 0
 		_apply_performance_levels()
 	if changes.has("rate"):
 		policy_refresh_rate = float(changes.rate)
@@ -316,7 +326,7 @@ func set_foveation(level: int) -> void:
 func _apply_foveation() -> void:
 	if xr is OpenXRInterface and xr.is_initialized() and "foveation_level" in xr:
 		xr.foveation_dynamic = false
-		xr.foveation_level = foveation_level
+		xr.foveation_level = wanted_foveation()
 		DiagnosticLog.record(
 			"xr_foveation", {"level": foveation_level, "applied": xr.foveation_level}
 		)
@@ -331,14 +341,14 @@ func _apply_performance_levels() -> void:
 	):
 		performance_levels = "unsupported"
 		return
-	var level := (
-		OpenXRInterface.PERF_SETTINGS_LEVEL_SUSTAINED_HIGH
-		if performance.high
-		else OpenXRInterface.PERF_SETTINGS_LEVEL_SUSTAINED_LOW
-	)
+	var level: int = [
+		OpenXRInterface.PERF_SETTINGS_LEVEL_SUSTAINED_LOW,
+		OpenXRInterface.PERF_SETTINGS_LEVEL_SUSTAINED_HIGH,
+		OpenXRInterface.PERF_SETTINGS_LEVEL_BOOST
+	][CLIMB_LEVELS.find(wanted_level())]
 	xr.set_cpu_level(level)
 	xr.set_gpu_level(level)
-	performance_levels = "sustained_high" if performance.high else "sustained_low"
+	performance_levels = wanted_level()
 	_apply_foveation()
 	DiagnosticLog.record(
 		"xr_performance_levels", {"cpu": performance_levels, "gpu": performance_levels}
@@ -358,7 +368,7 @@ static func refresh_rates_from(target: Object) -> Array[float]:
 		if (
 			(item is int or item is float)
 			and is_finite(float(item))
-			and float(item) > 0.0
+			and float(item) >= 71.5
 			and float(item) not in result
 		):
 			result.append(float(item))
@@ -370,6 +380,8 @@ static func closest_refresh_rate(values: Array, preferred: float = 72.0) -> floa
 	var chosen := 0.0
 	var distance := INF
 	for rate in values:
+		if rate < 71.5:
+			continue
 		var delta := absf(rate - preferred)
 		if delta < distance or (is_equal_approx(delta, distance) and rate < chosen):
 			chosen = rate
@@ -493,3 +505,174 @@ func capabilities() -> Dictionary:
 		report["fb_passthrough_started"] = fb.is_passthrough_started()
 		report["color_passthrough_capability"] = fb.has_color_passthrough_capability()
 	return report
+
+
+const CLIMB_LEVELS: Array[String] = ["sustained_low", "sustained_high", "boost"]
+const CLIMB_WINDOW_USEC := 1000000
+const CLIMB_SHORT := .92
+const CLIMB_WINDOWS := 2
+var climb_enabled := OS.has_feature("pico")
+var _climb := 0
+var _short_windows := 0
+var _window_start := 0
+var _window_frames := 0
+var _last_frame := 0
+
+
+## Once per frame. steady: a frame the app is meant to keep up in (session focused, nothing
+## compiling); anything else, or a gap of a quarter second, starts the count again.
+func note_frame(now_usec: int, refresh: float, steady: bool) -> void:
+	if refresh <= 0.0 or (not climb_enabled and not dynamic_resolution):
+		return
+	if not steady or _last_frame == 0 or now_usec - _last_frame > 250000:
+		_last_frame = now_usec
+		_window_start = now_usec
+		_window_frames = 0
+		_short_windows = 0
+		return
+	_last_frame = now_usec
+	_window_frames += 1
+	var elapsed := now_usec - _window_start
+	if elapsed < CLIMB_WINDOW_USEC:
+		return
+	var fps := _window_frames * 1000000.0 / elapsed
+	_window_start = now_usec
+	_window_frames = 0
+	_short_windows = _short_windows + 1 if fps < refresh * CLIMB_SHORT else 0
+	if fps >= refresh * SCALE_GOOD:
+		_raise_scale(now_usec, fps)
+	if _short_windows < CLIMB_WINDOWS:
+		return
+	_short_windows = 0
+	if not climb_enabled or _base_level() + _climb >= CLIMB_LEVELS.size() - 1:
+		if dynamic_resolution and scale_allowed:
+			_lower_scale(now_usec, fps)
+		return
+	_climb += 1
+	DiagnosticLog.record(
+		"xr_performance_climb",
+		{
+			"fps": snappedf(fps, .1),
+			"refresh": refresh,
+			"level": CLIMB_LEVELS[_base_level() + _climb]
+		}
+	)
+	if xr != null and xr.is_initialized():
+		_apply_performance_levels()
+
+
+const SCALE_STEPS: Array[float] = [1.0, .9, .8, .7]
+const SCALE_GOOD := .97
+const SCALE_HOLD_USEC := 10000000
+const SCALE_HOLD_MAX_USEC := 640000000
+var _scale_step := 0
+var _scale_hold := SCALE_HOLD_USEC
+var _scale_since := 0
+var _scale_raised := false
+var _scene_key := ""
+var _render_api: OpenXRAPIExtension
+
+## The saved switch is independent of the current media path and PICO clock control.
+var dynamic_resolution := true:
+	set(enabled):
+		if dynamic_resolution == enabled:
+			return
+		dynamic_resolution = enabled
+		_short_windows = 0
+		_last_frame = 0
+		_reset_scale()
+
+## Video drawn into the eye buffer always keeps the selected resolution.
+var scale_allowed := true
+
+
+func set_scale_allowed(allowed: bool) -> void:
+	if allowed == scale_allowed:
+		return
+	scale_allowed = allowed
+	if not allowed:
+		_reset_scale()
+
+
+func set_scene_key(key: String) -> void:
+	if key == _scene_key:
+		return
+	_scene_key = key
+	_reset_scale()
+
+
+func _reset_scale() -> void:
+	_scale_hold = SCALE_HOLD_USEC
+	_scale_raised = false
+	if _scale_step != 0:
+		_scale_step = 0
+		_apply_render_region()
+
+
+func render_fraction() -> float:
+	return SCALE_STEPS[_scale_step]
+
+
+func _lower_scale(now_usec: int, fps: float) -> void:
+	# Still short at the floor: the hold counts from here.
+	if _scale_step >= SCALE_STEPS.size() - 1:
+		_scale_since = now_usec
+		_scale_raised = false
+		return
+	if _scale_raised and now_usec - _scale_since < SCALE_HOLD_USEC:
+		_scale_hold = mini(_scale_hold * 2, SCALE_HOLD_MAX_USEC)
+	_scale_raised = false
+	_scale_since = now_usec
+	_scale_step += 1
+	_apply_render_region(fps)
+
+
+func _raise_scale(now_usec: int, fps: float) -> void:
+	if _scale_step == 0 or now_usec - _scale_since < _scale_hold:
+		return
+	_scale_raised = true
+	_scale_since = now_usec
+	_scale_step -= 1
+	_apply_render_region(fps)
+
+
+func _apply_render_region(fps: float = 0.0) -> void:
+	_apply_foveation()
+	if not xr is OpenXRInterface or not xr.is_initialized():
+		return
+	if _render_api == null:
+		_render_api = OpenXRAPIExtension.new()
+	_render_api.set_render_region(render_region(xr.get_render_target_size()))
+	DiagnosticLog.record(
+		"xr_render_scale",
+		{"fraction": render_fraction(), "fps": fps, "hold_s": _scale_hold / 1000000}
+	)
+
+
+func render_region(full: Vector2) -> Rect2i:
+	return (
+		Rect2i()
+		if _scale_step == 0
+		else Rect2i(Vector2i.ZERO, Vector2i((full * render_fraction()).round()))
+	)
+
+
+func wanted_foveation() -> int:
+	return 3 if _scale_step > 0 else foveation_level
+
+
+func _base_level() -> int:
+	return int(performance.high)
+
+
+func wanted_level() -> String:
+	return CLIMB_LEVELS[mini(_base_level() + _climb, CLIMB_LEVELS.size() - 1)]
+
+
+static func playback_cap(
+	rate: float, available: Array, low_end: bool, layer: bool, pico: bool
+) -> float:
+	var allow_high := (
+		available.any(func(hz): return absf(float(hz) - 120.0) <= 0.5) if pico else not low_end
+	)
+	return rate if allow_high and layer else minf(rate, 90.0)

@@ -16,6 +16,7 @@ var volume_controls := false
 var _grab := {}
 var _library_grab := {}
 var _two_hand := {}
+var presence := preload("res://scripts/controller_presence.gd").new()
 var _await_pinch_release := false
 
 
@@ -235,6 +236,7 @@ func _on_controller_release(action: String, hand: String = "") -> void:
 		and host.video.has_method("commit_immersive_adjustments")
 	):
 		host.video.commit_immersive_adjustments()
+	presence.touch(hand)
 	if not host.input_source.controller_allowed(hand):
 		return
 	if host.input_visuals:
@@ -298,6 +300,7 @@ func _on_controller_button(action: String, hand: String = "") -> void:
 	var host := _host_ref.get_ref() as Node3D
 	if not is_instance_valid(host):
 		return
+	presence.touch(hand)
 	if not host.input_source.controller_allowed(hand):
 		return
 	if host.input_visuals:
@@ -628,10 +631,14 @@ func _update_hand_input(delta: float) -> void:
 		)
 	var inputs = {}
 	for hand in host.hand_pointers:
+		presence.update(hand, delta)
+	for hand in host.hand_pointers:
 		var sample = {}
 		if host.input_source.input_focused():
 			var tracker = _hand_tracker(hand)
-			if host.input_source.holding_controller(hand):
+			if presence.blocks_hand_route(hand):
+				sample = {}
+			elif presence.suppresses_gestures(hand) or host.input_source.holding_controller(hand):
 				var ray: Variant = host.input_source.controller_ray(hand)
 				if ray != null:
 					sample = {"source": "controller", "ray": ray}
@@ -648,7 +655,8 @@ func _update_hand_input(delta: float) -> void:
 					host.xr_origin.global_transform * XRServer.get_reference_frame(),
 					XRServer.world_scale,
 					_meta_aim_tracker(hand),
-					_hand_action_tracker(hand)
+					_hand_action_tracker(hand),
+					host.hand_pointers[hand].runtime_trusted
 				)
 			elif HandPointer.is_hand_profile(_hand_action_tracker(hand)):
 				# Action aim/select is independent of the optional hand-joint stream.

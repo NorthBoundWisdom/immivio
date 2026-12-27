@@ -222,21 +222,21 @@ func _run() -> void:
 		not interrupted.save() and reload_catalog().lookup(b).position_ms == 45000,
 		"Older bank deletion during failed replacement preserves winning bank"
 	)
-	for index in 40:
+	for index in 258:
 		catalog.opened("file:///item%d" % index, "Item %d" % index, true)
 		check(catalog.save(), "Bounded recent item commits %d" % index)
 	check(
 		(
-			reload_catalog().list_recent().size() == 32
-			and reload_catalog().list_recent()[0].uri == "file:///item39"
+			reload_catalog().list_recent().size() == 256
+			and reload_catalog().list_recent()[0].uri == "file:///item257"
 		),
-		"Catalog evicts oldest at 32 entries"
+		"Catalog evicts oldest at 256 entries"
 	)
 	check(
 		(
-			catalog.forget("file:///item39")
+			catalog.forget("file:///item257")
 			and catalog.save()
-			and reload_catalog().lookup("file:///item39").is_empty()
+			and reload_catalog().lookup("file:///item257").is_empty()
 		),
 		"Forget persists without deleting media"
 	)
