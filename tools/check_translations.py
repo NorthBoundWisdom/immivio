@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
+REQUIRED_LOCALES = ("zh", "zh_Hant", "ja", "es", "ko", "de")
 STRING = r'"""[\s\S]*?"""|\x27\x27\x27[\s\S]*?\x27\x27\x27|"(?:\\.|[^"\\])*"|\x27(?:\\.|[^\x27\\])*\x27'
 
 
@@ -61,8 +62,8 @@ def check(root: Path = ROOT) -> list[str]:
         )
     except (ValueError, OSError) as error:
         return [str(error)]
-    if set(catalog) != {"zh", "zh_Hant", "ja"}:
-        errors.append("Catalog must contain zh, zh_Hant and ja")
+    if set(catalog) != set(REQUIRED_LOCALES):
+        errors.append(f"Catalog must contain exactly {', '.join(REQUIRED_LOCALES)}")
     keys = set(catalog.get("zh", {}))
     for language, entries in catalog.items():
         if not isinstance(entries, dict):

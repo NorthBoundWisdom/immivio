@@ -11,6 +11,35 @@ import org.vrpassthroughplayer.plugin.MediaServerClientTest.Reply
 
 class BridgeWiringTest {
     @Test
+    fun frameStepForwardsBothDirectionsOnlyForPausedSources() {
+        val calls = mutableListOf<Pair<Long, Boolean>>()
+        val step = { handle: Long, forward: Boolean -> calls.add(handle to forward) }
+        for (forward in listOf(true, false)) {
+            assertTrue(MpvVideoBridge.dispatchFrameStep(42L, false, forward, step))
+            assertFalse(MpvVideoBridge.dispatchFrameStep(42L, true, forward, step))
+            assertFalse(MpvVideoBridge.dispatchFrameStep(0L, false, forward, step))
+        }
+        assertEquals(listOf(42L to true, 42L to false), calls)
+    }
+
+    @Test
+    fun frameStepKeepsLegacyAndDirectionalJniSignatures() {
+        val source = MpvSourceNative::class.java
+        val legacy = source.getMethod("frameStep", Long::class.javaPrimitiveType)
+        val directional =
+            source.getMethod(
+                "frameStepDirection",
+                Long::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+            )
+        for (method in listOf(legacy, directional)) {
+            assertTrue(Modifier.isStatic(method.modifiers))
+            assertTrue(Modifier.isNative(method.modifiers))
+            assertEquals(Boolean::class.javaPrimitiveType, method.returnType)
+        }
+    }
+
+    @Test
     fun videoLayerCapabilitiesExposeBooleanGodotAndNativeMethods() {
         // Loading the plugin on the host JVM would require Godot and Android GL classes.
         val plugin =

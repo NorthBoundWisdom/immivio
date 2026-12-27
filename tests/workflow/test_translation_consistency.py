@@ -14,7 +14,8 @@ class TranslationConsistency(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.catalog = {
-            language: {"Hello": "translated"} for language in ["zh", "zh_Hant", "ja"]
+            language: {"Hello": "translated"}
+            for language in ["zh", "zh_Hant", "ja", "es", "ko", "de"]
         }
         self.write("app/godot/scripts/main.gd", 'I18n.t("Hello")\n')
         self.write("app/godot/i18n/licenses.json", "{}")
@@ -31,6 +32,16 @@ class TranslationConsistency(unittest.TestCase):
 
     def test_repository_catalog(self):
         self.assertEqual(checker.check(), [])
+
+    def test_each_locale_is_required(self):
+        for language in list(self.catalog):
+            with self.subTest(language=language):
+                entries = self.catalog.pop(language)
+                self.save()
+                self.assertTrue(
+                    any("Catalog must contain" in e for e in checker.check(self.root))
+                )
+                self.catalog[language] = entries
 
     def test_missing_literal_and_locale_drift(self):
         self.write("app/godot/scripts/main.gd", 'I18n.t("Absent")\n')

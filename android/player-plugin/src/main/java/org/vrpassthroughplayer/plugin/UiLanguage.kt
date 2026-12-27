@@ -6,7 +6,7 @@ import org.json.JSONObject
 
 /** The Godot setting is mirrored here so recreated native activities keep the same language. */
 internal object UiLanguage {
-    private val choices = setOf("auto", "zh", "zh_Hant", "ja", "en")
+    private val choices = setOf("auto", "zh", "zh_Hant", "ja", "en", "es", "ko", "de")
     @Volatile private var catalog: JSONObject? = null
 
     fun setChoice(context: Context, value: String) {
@@ -20,7 +20,7 @@ internal object UiLanguage {
     fun resolve(choice: String, locale: String): String {
         if (choice in choices && choice != "auto") return choice
         val parts = locale.replace('-', '_').lowercase(Locale.ROOT).split('_')
-        if (parts.first() == "ja") return "ja"
+        if (parts.first() in setOf("ja", "es", "ko", "de")) return parts.first()
         if (parts.first() != "zh") return "en"
         if ("hant" in parts) return "zh_Hant"
         if ("hans" in parts) return "zh"

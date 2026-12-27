@@ -225,7 +225,8 @@ struct Source final {
   bool desired_read_hold = false, read_hold_dirty = false;
   bool companions_queued = false, pump_text = false, pending_forward = false;
   Companions pending_audio_files, pending_caption_files;
-  int desired_secondary_ms = 0, pending_steps = 0, desired_file_step = 0;
+  int desired_secondary_ms = 0, desired_file_step = 0;
+  int pending_steps = 0; // -1 for a single back step, positive for batched forward steps.
   bool desired_whisper = false, whisper_dirty = false;
   uint64_t whisper_request = 0;
   std::atomic<bool> stepping_active{false};
@@ -1027,6 +1028,8 @@ struct Source final {
             forward = pending_forward;
             pending_forward = false;
             steps = pending_steps;
+            if (steps)
+              stepping_active.store(true);
             pending_steps = 0;
             set_hold = read_hold_dirty;
             read_hold_dirty = false;
@@ -1103,7 +1106,7 @@ struct Source final {
           if (step_watch.active() && seek >= 0 && !set_play && !play)
             checked(mpv_set_property_string(core, "pause", "yes"), "Cancel frame step before seek");
           step_watch.cancel();
-          stepping_active.store(false);
+          stepping_active.store(steps != 0);
         }
         if (set_play && !play) {
           checked(mpv_set_property_string(core, "pause", "yes"), "MPV source pause before audio");
@@ -1284,10 +1287,11 @@ struct Source final {
 
         if (steps && (!set_play || !play) && seek < 0 && property(core, "pause") == "yes") {
           const auto count = std::to_string(steps);
-          const char *command[] = {"frame-step", count.c_str(), "play", nullptr};
-          if (mpv_command(core, command) >= 0) {
+          const char *advance[] = {"frame-step", count.c_str(), "play", nullptr};
+          const char *back[] = {"frame-back-step", nullptr};
+          if (mpv_command(core, steps > 0 ? advance : back) >= 0) {
             step_watch.issue(startup_us());
-            frame_steps.fetch_add(steps);
+            frame_steps.fetch_add(steps > 0 ? steps : 1);
           }
         } else if (step_watch.active() &&
                    step_watch.poll(property(core, "pause") == "yes",
@@ -2992,8 +2996,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_org_vrpassthroughplayer_plugin_MpvSource
   }
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_org_vrpassthroughplayer_plugin_MpvSourceNative_frameStep(JNIEnv *env, jclass, jlong handle) {
+static jboolean queue_frame_step(JNIEnv *env, jlong handle, bool forward) {
   try {
     auto source = find(handle);
     std::lock_guard<std::mutex> lock(source->commands_mutex);
@@ -3002,11 +3005,26 @@ Java_org_vrpassthroughplayer_plugin_MpvSourceNative_frameStep(JNIEnv *env, jclas
         source->desired_play || source->stepping_active.load() || source->pending_seek_ms >= 0 ||
         epoch == 0 || source->epoch_floor.load() > epoch)
       return JNI_FALSE;
-    source->pending_steps = std::min(source->pending_steps + 1, 8);
+    // A back step seeks and cannot be batched with another command.
+    if (source->pending_steps < 0 || (!forward && source->pending_steps != 0))
+      return JNI_FALSE;
+    source->pending_steps = forward ? std::min(source->pending_steps + 1, 8) : -1;
     source->wake.notify_one();
     return JNI_TRUE;
   } catch (const std::exception &failure) {
     error(env, failure);
     return JNI_FALSE;
   }
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_frameStep(JNIEnv *env, jclass, jlong handle) {
+  return queue_frame_step(env, handle, true);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_MpvSourceNative_frameStepDirection(JNIEnv *env, jclass,
+                                                                       jlong handle,
+                                                                       jboolean forward) {
+  return queue_frame_step(env, handle, forward == JNI_TRUE);
 }

@@ -139,6 +139,8 @@ internal object MpvSourceNative {
 
     @JvmStatic external fun frameStep(handle: Long): Boolean
 
+    @JvmStatic external fun frameStepDirection(handle: Long, forward: Boolean): Boolean
+
     @JvmStatic external fun pumpTextSubtitles(handle: Long): Boolean
 
     @JvmStatic external fun setDirect(handle: Long, enabled: Boolean)

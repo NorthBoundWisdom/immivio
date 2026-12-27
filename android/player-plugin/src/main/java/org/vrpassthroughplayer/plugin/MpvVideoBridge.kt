@@ -561,7 +561,7 @@ internal class MpvVideoBridge(
 
     fun frameStep(id: Int, forward: Boolean) =
         control(id) {
-            forward && !it.playing && it.handle > 0 && MpvSourceNative.frameStep(it.handle)
+            dispatchFrameStep(it.handle, it.playing, forward, MpvSourceNative::frameStepDirection)
         }
 
     fun pumpSubtitles(id: Int) =
@@ -1894,6 +1894,13 @@ internal class MpvVideoBridge(
     }
 
     companion object {
+        internal inline fun dispatchFrameStep(
+            handle: Long,
+            playing: Boolean,
+            forward: Boolean,
+            step: (Long, Boolean) -> Boolean,
+        ) = !playing && handle > 0 && step(handle, forward)
+
         private const val AWAIT_QUEUED = -1L
         private const val QUEUED_SUBTITLE_WAIT_MS = 10_000L
         private const val OPAQUE_MASK_WIDTH = 320
