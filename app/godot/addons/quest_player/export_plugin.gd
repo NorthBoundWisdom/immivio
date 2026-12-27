@@ -23,6 +23,32 @@ class QuestPlayerExport:
 	func _supports_platform(platform: EditorExportPlatform) -> bool:
 		return platform is EditorExportPlatformAndroid
 
+	# The Android plugin registers this path at startup. Keep it out of the desktop
+	# resource scan, where the arm64 library cannot load.
+	func _export_begin(
+		_features: PackedStringArray, debug: bool, _path: String, _flags: int
+	) -> void:
+		var aar := ZIPReader.new()
+		var library := "libimmivio_video_layer.so"
+		if aar.open(_get_android_libraries(null, debug)[0]) != OK:
+			return
+		var built := aar.file_exists("jni/arm64-v8a/" + library)
+		aar.close()
+		if not built:
+			return
+		var declaration := ConfigFile.new()
+		declaration.set_value("configuration", "entry_symbol", "immivio_layer_extensions_init")
+		declaration.set_value("configuration", "compatibility_minimum", "4.7")
+		declaration.set_value("configuration", "android_aar_plugin", true)
+		declaration.set_value(
+			"libraries", "android.arm64", "res://addons/quest_player/bin/" + library
+		)
+		add_file(
+			"res://addons/quest_player/layer_extensions.gdextension",
+			declaration.encode_to_text().to_utf8_buffer(),
+			false
+		)
+
 	func _get_android_manifest_element_contents(
 		_platform: EditorExportPlatform, _debug: bool
 	) -> String:

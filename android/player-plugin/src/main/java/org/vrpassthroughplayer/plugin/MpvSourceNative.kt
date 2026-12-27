@@ -101,4 +101,52 @@ internal object MpvSourceNative {
 
     /** Asynchronous. Repeat until true. abandon is only for a dead owner context. */
     @JvmStatic external fun close(handle: Long, abandon: Boolean): Boolean
+
+    @JvmStatic
+    external fun createWithOptions(
+        context: Context,
+        path: String,
+        startMs: Int,
+        hardware: Boolean,
+        audio: Boolean,
+        maxWidth: Int,
+        audioFiles: Array<String>,
+        subtitleFiles: Array<String>,
+        exactStart: Boolean,
+        surface: android.view.Surface?,
+        tlsCaFile: String,
+        networkCacheMib: Int,
+        silent: Boolean,
+    ): Long
+
+    @JvmStatic
+    external fun seekWithOptions(
+        handle: Long,
+        positionMs: Long,
+        exact: Boolean,
+        forwardKeyframe: Boolean,
+    ): Boolean
+
+    @JvmStatic
+    external fun setSyncWithSecondary(
+        handle: Long,
+        subtitleMs: Int,
+        audioMs: Int,
+        secondaryMs: Int,
+    ): Long
+
+    @JvmStatic external fun setFileAudio(handle: Long, gainStep: Int, quietBoost: Boolean): Long
+
+    @JvmStatic external fun frameStep(handle: Long): Boolean
+
+    @JvmStatic external fun pumpTextSubtitles(handle: Long): Boolean
+
+    @JvmStatic external fun setDirect(handle: Long, enabled: Boolean)
+
+    @JvmStatic external fun closeWait(handle: Long): String
+
+    @JvmStatic external fun setReadHold(handle: Long, hold: Boolean): Boolean
+
+    @JvmStatic
+    external fun addCompanions(handle: Long, audio: Array<String>, captions: Array<String>): Boolean
 }

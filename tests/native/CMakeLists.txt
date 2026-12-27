@@ -69,3 +69,17 @@ endforeach()
 if(UNIX AND NOT APPLE)
   target_link_libraries(stereo_peak_test PRIVATE m)
 endif()
+
+add_executable(xr_layer_options_test xr_layer_options_test.cpp)
+target_compile_features(xr_layer_options_test PRIVATE cxx_std_17)
+target_include_directories(
+  xr_layer_options_test
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../native/xr-layer"
+          "${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/openxr/include")
+if(MSVC)
+  target_compile_options(xr_layer_options_test PRIVATE /EHsc /W4 /WX /UNDEBUG)
+else()
+  target_compile_options(xr_layer_options_test PRIVATE -Wall -Wextra -Werror
+                                                       -UNDEBUG)
+endif()
+add_test(NAME xr_layer_options COMMAND xr_layer_options_test)

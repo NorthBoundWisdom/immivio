@@ -29,6 +29,7 @@ internal class MpvVideoBridge(
     private val sidecarAudio: (String) -> List<SidecarAudio.Track> = { emptyList() },
     private val releaseNetwork: (String) -> Unit = {},
     private val sidecarSubtitles: (String) -> List<SidecarSubtitles.Track> = { emptyList() },
+    private val streams: (() -> LocalStreamServer)? = null,
     private val resolveShortcut: (String) -> String = { it },
 ) {
     private val worker = PlaybackWorkers.video
@@ -57,6 +58,7 @@ internal class MpvVideoBridge(
         private val requestedStereo: Boolean,
         val vulkan: Boolean,
         private val requestedTopBottom: Boolean = false,
+        minimumEpoch: Long = 1,
     ) {
         val stereo
             get() = requestedStereo
@@ -78,7 +80,10 @@ internal class MpvVideoBridge(
         var captureReadyUs = 0L
         var captureReadyMaxUs = 0L
         var deferredCopies = 0L
-        var sourceEpoch = 0L
+        val epochs = MpvSourceEpochGate(minimumEpoch)
+        @Volatile var forwardKeyframe = false
+        var diagnosing = false
+        var epochChange: JSONObject? = null
         var latestPair = ""
         var firstPair = false
         var captured = 0L
@@ -95,6 +100,10 @@ internal class MpvVideoBridge(
 
     /** User setting: decoded color width cap for sources opened from now on (0 = source size). */
     @Volatile var outputWidthCap = 0
+    @Volatile var networkCacheMib = 256
+    @Volatile var silentOutput = false
+    @Volatile var directOutput = false
+    private val reorderOnOpen = LinkedHashSet<String>()
 
     private fun active(session: Session) =
         !stopped && !session.disposed.get() && gate.accepts(session.id)
@@ -138,7 +147,22 @@ internal class MpvVideoBridge(
             return -1
         val id = gate.begin()
         if (id <= 0) return -1
-        val host = PlaybackHost(uri, startMs, hardware, audio, exactSeek, releaseNetwork)
+        val initialMs =
+            if (startMs == 0 && uri.startsWith("externalvideo://"))
+                ExternalPlaybackPending.leases.request(uri)?.startMs ?: 0
+            else startMs
+        val host =
+            PlaybackHost(
+                uri,
+                initialMs,
+                hardware,
+                audio,
+                exactSeek,
+                releaseNetwork,
+                silentOutput,
+                networkCacheMib,
+                directOutput && hardware && !vulkan && !layer,
+            )
         host.layerRequested = layer && hardware && VideoLayerNative.loaded
         val session =
             Session(
@@ -164,7 +188,27 @@ internal class MpvVideoBridge(
                 host.resources.adoptExternal(uri)
                 val resolved = resolveShortcut(uri)
                 if (host.closing || stopped) return@post
-                val path = host.resources.resolve(app, resolved, resolveNetwork)
+                val input =
+                    host.resources.resolve(app, resolved) { location ->
+                        val request =
+                            if (location.startsWith("externalvideo://"))
+                                ExternalPlaybackPending.leases.request(location)
+                            else null
+                        if (request != null && ExternalHls.matches(request) && streams != null) {
+                            val playlist = ExternalHls(streams.invoke(), request)
+                            synchronized(host) {
+                                check(!host.closing)
+                                host.hls = playlist
+                            }
+                            playlist.publish()
+                        } else
+                            resolveNetwork(
+                                location
+                            ) // MediaSources owns ordinary ExternalPlaybackStreams.
+                    }
+                val path = prepareNetwork(host, input)
+                host.path = path
+                val tlsCa = MpvTlsTrust.forInput(app, path)
                 event(
                     "mpv_state",
                     session,
@@ -212,6 +256,12 @@ internal class MpvVideoBridge(
                             check(!host.closing)
                             prepared.file?.let { host.resources.importedSubtitles.add(it) }
                             host.subtitleKeys[prepared.track.location] = prepared.key
+                            val identity =
+                                if (uri.startsWith("smb://"))
+                                    uri.substringBeforeLast('/') + "/" + caption.title
+                                else caption.location
+                            host.subtitleLocations[subtitleIdentity(identity)] =
+                                prepared.track.location
                             if (prepared.encodingInvalid)
                                 host.subtitleEncodingErrors.add(prepared.key)
                         }
@@ -227,6 +277,13 @@ internal class MpvVideoBridge(
                     host.closeDescriptors()
                     return@post
                 }
+                val audioFiles = extra.flatMap { listOf(it.location, it.title) }.toTypedArray()
+                val subtitleFiles =
+                    captions.flatMap { listOf(it.location, it.title) }.toTypedArray()
+                // Let network playback reach FILE_LOADED before attaching additional network
+                // readers.
+                if (host.server != null && (audioFiles.isNotEmpty() || subtitleFiles.isNotEmpty()))
+                    host.companions = audioFiles to subtitleFiles
                 val releaseDeadline = android.os.SystemClock.elapsedRealtime() + 10_000
                 render(
                     object : Runnable {
@@ -275,23 +332,24 @@ internal class MpvVideoBridge(
                                         layerSurfaceLease.release(host) {}
                                 }
                                 host.handle =
-                                    MpvSourceNative.create(
+                                    MpvSourceNative.createWithOptions(
                                         app,
                                         path,
-                                        startMs,
+                                        host.startMs,
                                         hardware,
                                         audio,
                                         outputWidthCap,
-                                        extra
-                                            .flatMap { listOf(it.location, it.title) }
-                                            .toTypedArray(),
-                                        captions
-                                            .flatMap { listOf(it.location, it.title) }
-                                            .toTypedArray(),
+                                        if (host.companions == null) audioFiles else emptyArray(),
+                                        if (host.companions == null) subtitleFiles
+                                        else emptyArray(),
                                         host.exactStart,
                                         host.layerSurface,
+                                        tlsCa,
+                                        host.networkCacheMib,
+                                        host.silent,
                                     )
                                 check(host.handle > 0)
+                                MpvSourceNative.setDirect(host.handle, host.direct)
                                 host.markStartup("native_created_ms")
                                 synchronized(host) {
                                     check(MpvSourceNative.setSpeed(host.handle, host.speed))
@@ -307,11 +365,22 @@ internal class MpvVideoBridge(
                                         )
                                         host.audioEnabled = host.audioTrackId != 0
                                     }
+                                    if (host.fileGain != 0 || host.quietBoost)
+                                        check(
+                                            MpvSourceNative.setFileAudio(
+                                                host.handle,
+                                                host.fileGain,
+                                                host.quietBoost,
+                                            ) > 0
+                                        )
+                                    if (host.readHold)
+                                        check(MpvSourceNative.setReadHold(host.handle, true))
                                     host.subtitleCommand =
-                                        MpvSourceNative.setSync(
+                                        MpvSourceNative.setSyncWithSecondary(
                                             host.handle,
                                             host.subtitleMs,
                                             host.audioMs,
+                                            host.secondaryMs ?: host.subtitleMs,
                                         )
                                     check(host.subtitleCommand > 0)
                                     host.secondarySubtitleCommand = host.subtitleCommand
@@ -351,13 +420,15 @@ internal class MpvVideoBridge(
         if (
             positionMs >= 0 &&
                 (host.handle <= 0 ||
-                    !MpvSourceNative.seek(
+                    !MpvSourceNative.seekWithOptions(
                         host.handle,
                         positionMs.toLong(),
                         exactSeek,
+                        old.forwardKeyframe && !exactSeek,
                     ))
         )
             return -1
+        if (positionMs >= 0) host.server?.jumped(host.path)
         val next = gate.replace(id)
         if (next <= 0) return -1
         val session =
@@ -367,6 +438,7 @@ internal class MpvVideoBridge(
                 stereo,
                 old.vulkan,
                 stereo && topBottom,
+                old.epochs.floorForNextGeneration,
             )
         sessions[next] = session
         dispose(old, false)
@@ -456,18 +528,78 @@ internal class MpvVideoBridge(
         return outcome.accepted
     }
 
-    fun setSync(id: Int, subtitleMs: Int, audioMs: Int): Boolean {
-        if (subtitleMs !in -10000..10000 || audioMs !in -10000..10000) return false
+    fun forwardKeyframe(id: Int, forward: Boolean): Boolean {
+        val session = sessions[id]?.takeIf(::active) ?: return false
+        session.forwardKeyframe = forward
+        return true
+    }
+
+    private inline fun control(id: Int, change: (PlaybackHost) -> Boolean): Boolean {
+        val session = sessions[id] ?: return false
+        return synchronized(session.host) {
+            active(session) && !session.host.closing && change(session.host)
+        }
+    }
+
+    fun fileAudio(id: Int, step: Int, boost: Boolean) =
+        control(id) { host ->
+            if (!host.audio || step !in -100..100) return@control false
+            if (host.handle > 0 && MpvSourceNative.setFileAudio(host.handle, step, boost) <= 0)
+                return@control false
+            host.fileGain = step
+            host.quietBoost = boost
+            true
+        }
+
+    fun readHold(id: Int, hold: Boolean) =
+        control(id) { host ->
+            if (host.handle > 0 && !MpvSourceNative.setReadHold(host.handle, hold))
+                return@control false
+            host.readHold = hold
+            true
+        }
+
+    fun frameStep(id: Int, forward: Boolean) =
+        control(id) {
+            forward && !it.playing && it.handle > 0 && MpvSourceNative.frameStep(it.handle)
+        }
+
+    fun pumpSubtitles(id: Int) =
+        control(id) {
+            it.handle > 0 && MpvSourceNative.pumpTextSubtitles(it.handle)
+        }
+
+    fun networkStats(id: Int) = sessions[id]?.takeIf(::active)?.host?.stats ?: "{}"
+
+    fun secondaryDelay(id: Int, delay: Int) =
+        control(id) {
+            setSync(id, it.subtitleMs, it.audioMs, delay)
+        }
+
+    fun setSync(id: Int, subtitleMs: Int, audioMs: Int, secondaryMs: Int? = null): Boolean {
+        if (
+            subtitleMs !in -10000..10000 ||
+                audioMs !in -10000..10000 ||
+                (secondaryMs != null && secondaryMs !in -10000..10000)
+        )
+            return false
         val session = sessions[id] ?: return false
         synchronized(session.host) {
             if (!active(session) || session.host.closing) return false
             if (session.host.handle > 0) {
-                val serial = MpvSourceNative.setSync(session.host.handle, subtitleMs, audioMs)
+                val serial =
+                    MpvSourceNative.setSyncWithSecondary(
+                        session.host.handle,
+                        subtitleMs,
+                        audioMs,
+                        secondaryMs ?: session.host.secondaryMs ?: subtitleMs,
+                    )
                 if (serial <= 0) return false
                 session.host.subtitleCommand = maxOf(session.host.subtitleCommand, serial)
                 session.host.secondarySubtitleCommand =
                     maxOf(session.host.secondarySubtitleCommand, serial)
             }
+            if (secondaryMs != null) session.host.secondaryMs = secondaryMs
             session.host.subtitleMs = subtitleMs
             session.host.audioMs = audioMs
             return true
@@ -492,6 +624,70 @@ internal class MpvVideoBridge(
     }
         .getOrDefault(false)
 
+    private fun subtitleIdentity(uri: String): String =
+        if (uri.startsWith("file:")) Uri.parse(uri).path ?: uri else uri
+
+    // A remembered sidecar can arrive before MPV publishes the tracks queued at open.
+    // Select it once and use the same command fence as a normal import.
+    private fun finishQueuedSubtitle(session: Session, details: JSONObject?) {
+        val host = session.host
+        synchronized(host) {
+            val pending = host.queuedSubtitle
+            if (pending != null) {
+                val tracks = host.subtitleTracks
+                val id =
+                    (0 until tracks.length())
+                        .map(tracks::getJSONObject)
+                        .firstOrNull { it.optString("external_path") == pending.location }
+                        ?.optInt("id") ?: 0
+                if (
+                    pending.serial == AWAIT_QUEUED &&
+                        id > 0 &&
+                        android.os.SystemClock.elapsedRealtime() < pending.deadline
+                ) {
+                    val serial = MpvSourceNative.setSubtitle(host.handle, id)
+                    if (serial > 0) {
+                        host.subtitleCommand = maxOf(host.subtitleCommand, serial)
+                        host.queuedSubtitle = pending.copy(serial = serial)
+                        event(
+                            "mpv_subtitle_import",
+                            session,
+                            JSONObject()
+                                .put("state", "queued")
+                                .put("command", serial)
+                                .put("uri", pending.uri),
+                        )
+                    }
+                } else if (
+                    pending.serial > 0 &&
+                        (details?.optJSONObject("subtitle")?.optLong("command_id") ?: 0) >=
+                            pending.serial
+                ) {
+                    host.selectedImport = pending.serial
+                    host.queuedSubtitle = null
+                    host.importingSubtitle.set(false)
+                } else if (android.os.SystemClock.elapsedRealtime() >= pending.deadline) {
+                    host.queuedSubtitle = null
+                    host.importingSubtitle.set(false)
+                    event(
+                        "mpv_subtitle_import",
+                        session,
+                        JSONObject()
+                            .put("state", "error")
+                            .put("error", "Subtitle track unavailable"),
+                    )
+                }
+            }
+            if (
+                details != null && host.selectedImport > details.optLong("subtitle_import_command")
+            ) {
+                details
+                    .put("subtitle_import_command", host.selectedImport)
+                    .put("subtitle_import_error", "")
+            }
+        }
+    }
+
     fun addSubtitle(id: Int, text: String): Boolean {
         val session = sessions[id] ?: return false
         val uri = Uri.parse(text)
@@ -508,6 +704,19 @@ internal class MpvVideoBridge(
                 !session.host.importingSubtitle.compareAndSet(false, true)
         )
             return false
+        val identity = subtitleIdentity(text)
+        synchronized(session.host) {
+            session.host.subtitleLocations[identity]?.let { location ->
+                session.host.queuedSubtitle =
+                    PlaybackHost.QueuedSubtitle(
+                        text,
+                        location,
+                        android.os.SystemClock.elapsedRealtime() + QUEUED_SUBTITLE_WAIT_MS,
+                        AWAIT_QUEUED,
+                    )
+                return true
+            }
+        }
         val queued =
             PlaybackWorkers.subtitles.post {
                 var temporary: File? = null
@@ -585,6 +794,7 @@ internal class MpvVideoBridge(
                         check(serial > 0) { "Subtitle import busy" }
                         session.host.resources.importedSubtitles.add(staged)
                         session.host.subtitleKeys[staged.absolutePath] = SubtitleCopies.key(text)
+                        session.host.subtitleLocations[identity] = staged.absolutePath
                         temporary = null // MPV may read it until the host fully closes.
                         session.host.subtitleCommand = maxOf(session.host.subtitleCommand, serial)
                         event(
@@ -672,6 +882,7 @@ internal class MpvVideoBridge(
                         !it.closing &&
                             it.handle > 0 &&
                             it.playing &&
+                            !it.silent &&
                             it.audioEnabled &&
                             it.audioAvailable
                     }
@@ -728,7 +939,9 @@ internal class MpvVideoBridge(
                             host.handle,
                             foreground &&
                                 host.playing &&
-                                (!(host.audioEnabled && host.audioAvailable) || granted),
+                                (host.silent ||
+                                    !(host.audioEnabled && host.audioAvailable) ||
+                                    granted),
                         )
                     }
                 }
@@ -736,7 +949,109 @@ internal class MpvVideoBridge(
         }
     }
 
+    // Only probe our own loopback leases. Rebuild an offset map against the newly
+    // resolved bytes on reopen, never apply a stale map to a replacement file.
+    private fun prepareNetwork(host: PlaybackHost, path: String): String {
+        if (!path.startsWith("http://127.0.0.1:")) return path
+        val server = streams?.invoke()?.takeIf { it.hasSource(path) } ?: return path
+        host.server = server
+        server.shareReadAhead(path)
+        if (!synchronized(reorderOnOpen) { reorderOnOpen.remove(host.uri) }) return path
+        val layout =
+            Mp4InterleavePolicy.starvedLayoutHttp(path) { host.closing || stopped }.first
+                ?: return path
+        val view = runCatching { server.playbackView(path, layout) }.getOrNull() ?: return path
+        synchronized(host) {
+            if (host.closing || stopped) {
+                server.revoke(view)
+                return path
+            }
+            host.playbackView = view
+            host.interleaveDiagnostic = "reinterleaved_view"
+        }
+        return view
+    }
+
+    private fun observeNetwork(host: PlaybackHost, status: JSONObject, details: JSONObject?) {
+        val server = host.server
+        val path = host.path
+        val waiting = details?.optString("paused_for_cache") == "yes"
+        if (server != null && host.playbackView == null && host.hls == null) {
+            val starved =
+                host.starved.observe(
+                    System.nanoTime(),
+                    waiting && host.playing,
+                    status.optLong("epoch_floor"),
+                )
+            if (
+                (!host.interleaveChecked && status.optBoolean("network_interleave_suspect")) ||
+                    (!host.starvationChecked && starved)
+            ) {
+                host.interleaveChecked = true
+                host.starvationChecked = starved
+                PlaybackWorkers.network.post {
+                    if (host.closing || stopped) return@post
+                    val policy = Mp4InterleavePolicy.inspectHttp(path) { host.closing || stopped }
+                    if (host.closing || stopped) return@post
+                    host.interleaveDiagnostic = policy.diagnostic
+                    if (policy.regionCache || policy.sequential)
+                        server.enableInterleaveCache(path, policy.audioChunks)
+                    if (policy.preferPlaybackView || (starved && policy.regionCache)) {
+                        synchronized(reorderOnOpen) {
+                            if (reorderOnOpen.size >= 32)
+                                reorderOnOpen.remove(reorderOnOpen.first())
+                            reorderOnOpen.add(host.uri)
+                        }
+                        host.retryInterleaved = true
+                    }
+                }
+            }
+        }
+        val progress = if (host.hls == null) server?.progress(path) else null
+        val rate = progress?.bytesPerSecond ?: details?.optLong("read_bytes_per_second") ?: 0L
+        val stats =
+            JSONObject()
+                .put("read_bytes_per_second", rate)
+                .put("paused_for_cache", waiting)
+                .put("network_cache_mib", host.networkCacheMib)
+                .put("network_interleave_diagnostic", host.interleaveDiagnostic)
+                .put("network_interleave_retry", host.retryInterleaved)
+        if (server != null) {
+            stats
+                .put("read_bytes", progress?.bytes)
+                .put("read_state", JSONObject(server.readState(path)))
+            server.interleaveCacheStats(path)?.let { stats.put("buffer", JSONObject(it)) }
+        }
+        host.stats = stats.toString()
+        status
+            .put("network_stats", stats)
+            .put("network_interleave_diagnostic", host.interleaveDiagnostic)
+            .put("network_interleave_retry", host.retryInterleaved)
+        if (host.retryInterleaved)
+            status.put(
+                "network_interleave_restart_ms",
+                ((details?.optDouble("position_seconds", 0.0) ?: 0.0) * 1000)
+                    .toInt()
+                    .coerceAtLeast(0),
+            )
+    }
+
+    private var backgroundGpuMs = -1.0
+
     fun draw() {
+        val timing = BuildConfig.DEBUG && foreground && hosts.any { it.direct && !it.closing }
+        if (timing) {
+            val sample = RenderBridgeNative.backgroundGpuTiming(1)
+            if (sample.isFinite() && sample > 0) backgroundGpuMs = sample
+        }
+        try {
+            drawSessions()
+        } finally {
+            if (timing) RenderBridgeNative.backgroundGpuTiming(0)
+        }
+    }
+
+    private fun drawSessions() {
         if (resumePending) {
             resumePending = false
             foreground = true
@@ -749,7 +1064,8 @@ internal class MpvVideoBridge(
                     cleanup(session)
                     return@synchronized
                 }
-                if (!active(session) || session.host.handle == 0L) return@synchronized
+                if (!active(session) || session.host.handle == 0L || session.diagnosing)
+                    return@synchronized
                 check(session.host.owner == EGL14.eglGetCurrentContext()) {
                     "MPV owner GL context changed"
                 }
@@ -806,6 +1122,12 @@ internal class MpvVideoBridge(
                 if (System.nanoTime() >= session.host.nextStatusNs) {
                     session.host.nextStatusNs = System.nanoTime() + 250_000_000L
                     val status = JSONObject(MpvSourceNative.status(session.host.handle))
+                    session.epochChange?.let {
+                        status.put("source_epoch_change", it)
+                        session.epochChange = null
+                    }
+                    if (session.host.direct && backgroundGpuMs >= 0)
+                        status.put("background_gpu_ms", backgroundGpuMs)
                     if (BuildConfig.DEBUG && session.output.renderer > 0)
                         status.put(
                             "bridge",
@@ -829,6 +1151,17 @@ internal class MpvVideoBridge(
                                 .put("mpv_source_handle", session.host.handle),
                         )
                     val details = status.optJSONObject("details")
+                    val host = session.host
+                    if (
+                        (status.optJSONObject("startup_native")?.optLong("file_loaded_us", -1)
+                            ?: -1) >= 0
+                    ) {
+                        host.companions?.let { (audio, captions) ->
+                            if (MpvSourceNative.addCompanions(host.handle, audio, captions))
+                                host.companions = null
+                        }
+                    }
+                    observeNetwork(host, status, details)
                     details?.optJSONArray("subtitle_tracks")?.let { tracks ->
                         session.host.subtitleTracks = JSONArray(tracks.toString())
                         for (i in 0 until tracks.length()) {
@@ -845,9 +1178,10 @@ internal class MpvVideoBridge(
                             track.remove("external_path")
                         }
                     }
+                    finishQueuedSubtitle(session, details)
                     if (!details?.optString("codec").isNullOrEmpty()) {
                         val available =
-                            (details?.optJSONArray("audio_tracks")?.length() ?: 0) > 0 &&
+                            (details.optJSONArray("audio_tracks")?.length() ?: 0) > 0 &&
                                 session.host.audio
                         if (available != session.host.audioAvailable) {
                             session.host.audioAvailable = available
@@ -904,7 +1238,30 @@ internal class MpvVideoBridge(
                                 status.optBoolean("render_failed") -> "MPV_VIDEO_OUTPUT_INTERRUPTED"
                                 else -> "MPV_FRAME_PIPELINE_FAILED"
                             }
-                        fail(session, code, IllegalStateException(reason))
+                        session.diagnosing = true
+                        val upstream = host.server?.failure(host.path)
+                        PlaybackWorkers.network.post {
+                            if (!active(session)) return@post
+                            val issue = runCatching {
+                                val diagnosis = PlaybackFailure.native(status)
+                                when (diagnosis.reason) {
+                                    "media_incomplete" ->
+                                        PlaybackFailure.indexChecked(
+                                            diagnosis,
+                                            Mp4BoxCheck.inspect(host.path),
+                                        )
+                                    "unknown_format" ->
+                                        PlaybackFailure.headChecked(
+                                            diagnosis,
+                                            Mp4BoxCheck.inspectHead(host.path),
+                                        )
+                                    else -> diagnosis
+                                }
+                            }
+                                .getOrElse { PlaybackFailure(detail = reason) }
+                            if (active(session))
+                                fail(session, code, PlaybackFailureException(issue), upstream)
+                        }
                     }
                 }
             } catch (failure: Throwable) {
@@ -950,9 +1307,16 @@ internal class MpvVideoBridge(
             val height = source.getInt("height")
             check(!session.stereo || (if (session.topBottom) height else width) % 2 == 0)
             val epoch = source.getLong("source_epoch")
-            if (session.sourceEpoch == 0L) session.sourceEpoch = epoch
-            check(session.sourceEpoch == epoch) {
-                "Source epoch changed without processing generation reset"
+            when (session.epochs.observe(epoch)) {
+                MpvSourceEpochGate.Action.DROP -> return true
+                MpvSourceEpochGate.Action.REVISE -> {
+                    // Publish the discontinuity with the next sanitized native status.
+                    session.epochChange =
+                        JSONObject().put("previous", session.epochs.epoch).put("next", epoch)
+                    session.host.nextStatusNs = 0
+                    return true
+                }
+                MpvSourceEpochGate.Action.ACCEPT -> Unit
             }
             if (session.output.renderer == 0L) {
                 session.output.owner = EGL14.eglGetCurrentContext()
@@ -971,19 +1335,31 @@ internal class MpvVideoBridge(
                 // display pins, seeks and mode changes retain the same ownership rules as Alpha.
                 session.output.borrow =
                     RenderBridgeNative.enableBorrowedColor(session.output.renderer)
+                if (session.host.direct)
+                    check(RenderBridgeNative.setSlotLimit(session.output.renderer, 5))
             }
+            val buffer = source.optLong("hardware_buffer")
             val token =
-                RenderBridgeNative.captureOpaqueTexture(
-                    session.output.renderer,
-                    source.getInt("color_texture_id"),
-                )
+                if (buffer != 0L)
+                    RenderBridgeNative.captureOpaqueBuffer(
+                        session.output.renderer,
+                        buffer,
+                        source.getInt("buffer_width"),
+                        source.getInt("buffer_height"),
+                    )
+                else
+                    RenderBridgeNative.captureOpaqueTexture(
+                        session.output.renderer,
+                        source.getInt("color_texture_id"),
+                    )
             if (token == 0L) {
                 // A full consumer ring must not consume the only remaining EOF
                 // frame. Keep the immutable producer lease and retry next draw.
                 releaseProducer = false
                 return false
             }
-            if (session.output.borrow) {
+            source.remove("hardware_buffer")
+            if (buffer != 0L || session.output.borrow) {
                 session.output.copyingProducer = producer
                 releaseProducer = false
             }
@@ -1032,6 +1408,22 @@ internal class MpvVideoBridge(
         val pair = session.output.copyingPair ?: error("Immutable copy descriptor missing")
         // Decoder images get a new texture each frame and always use zero-copy: no CPU planes.
         pair.put("color_texture_id", texture).put("consumer_copy_fence_ready", true)
+        if (pair.has("buffer_width")) {
+            val image = RenderBridgeNative.colorImage(session.output.renderer, copying.second)
+            check(image != 0L)
+            pair
+                .put("color_target", "external")
+                .put("color_egl_image", image.toString())
+                .put(
+                    "color_uv_scale",
+                    JSONArray(
+                        listOf(
+                            pair.getDouble("width") / pair.getDouble("buffer_width"),
+                            pair.getDouble("height") / pair.getDouble("buffer_height"),
+                        )
+                    ),
+                )
+        }
         val lease = PlaybackDisplayLeases.Lease(copying.first, pair, session.output.copyingProducer)
         session.output.copyingProducer = 0L
         session.output.leases[copying.second] = lease
@@ -1136,6 +1528,7 @@ internal class MpvVideoBridge(
                                 .put("color_texture_id", copy[1])
                                 .put("alpha_texture_id", copy[2])
                                 .put("color_egl_image", "0")
+                                .put("color_uv_scale", JSONArray(listOf(1.0, 1.0)))
 
                             report.put("pair", pair).put("state", "ready")
                         } catch (failure: Throwable) {
@@ -1243,18 +1636,7 @@ internal class MpvVideoBridge(
             session.output.renderer,
             token,
         )
-        session.output.retiring.add(token)
-        // After the bridge fence: the MPV slot may be reused once every draw of this pair
-        // completes.
-        if (lease.producer > 0)
-            check(
-                MpvSourceNative.release(
-                    session.host.handle,
-                    lease.producer,
-                )
-            ) {
-                "Borrowed producer release failed"
-            }
+        session.output.retiring[token] = lease.producer
     }
 
     fun requestPixelMask(request: Int, id: Int, token: Long): Boolean {
@@ -1350,14 +1732,16 @@ internal class MpvVideoBridge(
     }
 
     private fun pollRetirements(session: Session) {
-        val iterator = session.output.retiring.iterator()
-        while (iterator.hasNext()) if (
-            RenderBridgeNative.retired(
-                session.output.renderer,
-                iterator.next(),
-            )
-        )
+        val iterator = session.output.retiring.entries.iterator()
+        while (iterator.hasNext()) {
+            val (token, producer) = iterator.next()
+            if (!RenderBridgeNative.retired(session.output.renderer, token)) continue
+            if (producer > 0)
+                check(MpvSourceNative.release(session.host.handle, producer)) {
+                    "Borrowed producer release failed"
+                }
             iterator.remove()
+        }
     }
 
     private fun cleanup(session: Session) {
@@ -1388,13 +1772,8 @@ internal class MpvVideoBridge(
                         session.output.renderer,
                         it.second,
                     )
-                    session.output.retiring.add(it.second)
+                    session.output.retiring[it.second] = session.output.copyingProducer
                 }
-                if (session.output.copyingProducer > 0)
-                    MpvSourceNative.release(
-                        session.host.handle,
-                        session.output.copyingProducer,
-                    )
                 session.output.copyingProducer = 0L
                 session.output.copying = null
                 session.output.copyingPair = null
@@ -1432,33 +1811,20 @@ internal class MpvVideoBridge(
         event("mpv_detach", session, JSONObject().put("reason", "generation_invalidated"))
     }
 
-    private fun fail(session: Session, code: String, failure: Throwable) {
+    private fun fail(
+        session: Session,
+        code: String,
+        failure: Throwable,
+        upstream: PlaybackFailure? = null,
+    ) {
         if (session.disposed.get()) return
-        val report = JSONObject().put("code", if (failure is StrmFailure) failure.code else code)
-        var message = PlaybackErrors.safe(failure.message)
-        if (session.host.handle > 0)
-            runCatching {
-                val status = JSONObject(MpvSourceNative.status(session.host.handle))
-                DecoderCapacity.stream(status.optJSONObject("details"))?.let { video ->
-                    report.put("video", video.json())
-                    message += " (${video.codec} ${video.width}x${video.height})"
-                    runCatching { DecoderCapacity.describe(video) }
-                        .getOrNull()
-                        ?.let { capacity ->
-                            report.put("decoder", capacity)
-                            if (capacity.optBoolean("exceeded") && capacity.optBoolean("hardware"))
-                                message +=
-                                    if (!capacity.optBoolean("size_supported"))
-                                        "; hardware advertises max width ${capacity.optInt("max_width")} and max height ${capacity.optInt("max_height")} (independent limits)"
-                                    else
-                                        "; hardware does not advertise this size at ${video.fps} fps" +
-                                            if (capacity.has("max_fps_at_size"))
-                                                " (maximum ${capacity.getDouble("max_fps_at_size")} fps at this size)"
-                                            else ""
-                        }
-                }
-            }
-        report.put("message", message)
+        val report =
+            PlaybackFailure.report(
+                if (failure is StrmFailure) failure.code else code,
+                failure,
+                "opening",
+                upstream,
+            )
         event("mpv_error", session, report)
         gate.invalidate(session.id)
         dispose(session, true)
@@ -1468,6 +1834,25 @@ internal class MpvVideoBridge(
         sessions[id]?.let {
             gate.invalidate(id)
             dispose(it, true)
+        }
+    }
+
+    // File worker only. GL must keep drawing until the last display lease retires.
+    fun awaitFileRelease(uri: String) {
+        val deadline = System.nanoTime() + 5_000_000_000L
+        val prefix = uri.trimEnd('/') + "/"
+        while (true) {
+            val readers = hosts.filter { it.uri == uri || it.uri.startsWith(prefix) }
+            if (readers.isEmpty()) return
+            check(readers.all { it.closing }) { "Stop playback before file management" }
+            if (System.nanoTime() >= deadline) {
+                val stage = runCatching {
+                    JSONObject(MpvSourceNative.closeWait(readers.first().handle)).optString("stage")
+                }
+                    .getOrNull()
+                error("Playback is still closing (${stage ?: "release"}). Try again")
+            }
+            Thread.sleep(25)
         }
     }
 
@@ -1509,6 +1894,8 @@ internal class MpvVideoBridge(
     }
 
     companion object {
+        private const val AWAIT_QUEUED = -1L
+        private const val QUEUED_SUBTITLE_WAIT_MS = 10_000L
         private const val OPAQUE_MASK_WIDTH = 320
         private const val OPAQUE_MASK_HEIGHT = 320
     }

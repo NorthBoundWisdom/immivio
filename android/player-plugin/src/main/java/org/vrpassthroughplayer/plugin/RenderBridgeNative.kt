@@ -60,4 +60,13 @@ internal object RenderBridgeNative {
     @JvmStatic external fun close(handle: Long)
 
     @JvmStatic external fun abandon(handle: Long)
+
+    @JvmStatic
+    external fun captureOpaqueBuffer(handle: Long, buffer: Long, width: Int, height: Int): Long
+
+    @JvmStatic external fun colorImage(handle: Long, token: Long): Long
+
+    @JvmStatic external fun setSlotLimit(handle: Long, limit: Int): Boolean
+
+    @JvmStatic external fun backgroundGpuTiming(action: Int): Double
 }

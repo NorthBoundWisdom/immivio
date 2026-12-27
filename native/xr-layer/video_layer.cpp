@@ -4,6 +4,7 @@
 #include <android/log.h>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
+#include <GLES2/gl2ext.h>
 #include <array>
 #include <cmath>
 #include <mutex>
@@ -14,10 +15,13 @@
 #define XR_USE_GRAPHICS_API_OPENGL_ES
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
-#include "layer_layout.h"
+#include "layer_options.h"
+#include "layer_extensions.h"
+#include "chroma_layer.h"
+#include "chroma_glsl.h"
 
 namespace {
-constexpr int kLayers = 2, kStride = 28;
+constexpr int kLayers = 4, kStride = 28;
 struct Picture {
   XrSwapchain handle = XR_NULL_HANDLE;
   std::vector<GLuint> textures;
@@ -49,10 +53,13 @@ struct State {
   bool srgb = false;
   Picture picture;
   std::array<Layer, kLayers> layers{};
-  std::array<XrCompositionLayerImageLayoutFB, kLayers> layout{};
+  std::array<quest::LayerOptions, kLayers> options{};
+  bool filters = false;
+  quest::Chroma chroma;
 } state;
 std::mutex mutex;
-GLuint program = 0, framebuffer = 0, vao = 0;
+std::array<GLuint, 2> programs{};
+GLuint framebuffer = 0, vao = 0;
 EGLContext gl_owner = EGL_NO_CONTEXT;
 uint64_t image_draws = 0;
 void require(bool ok, const char *message) {
@@ -97,6 +104,7 @@ void drop_picture() {
 // until acknowledged shutdown; a new decoder cannot reuse it during that interval.
 void invalidate_session() {
   state.count = 0;
+  state.filters = false;
   state.session = XR_NULL_HANDLE;
   state.surface_chain = XR_NULL_HANDLE;
   state.picture = Picture{};
@@ -197,12 +205,13 @@ struct GlState {
     }
     return available;
   }
-  GlState() {
+  GLenum target;
+  explicit GlState(bool external) : target(external ? GL_TEXTURE_EXTERNAL_OES : GL_TEXTURE_2D) {
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
     glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
     glActiveTexture(GL_TEXTURE0);
-    glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+    glGetIntegerv(external ? GL_TEXTURE_BINDING_EXTERNAL_OES : GL_TEXTURE_BINDING_2D, &texture);
     glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
     glGetIntegerv(GL_CURRENT_PROGRAM, &shader);
     glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &array);
@@ -228,7 +237,7 @@ struct GlState {
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
     glUseProgram(shader);
     glBindVertexArray(array);
-    glBindTexture(GL_TEXTURE_2D, texture);
+    glBindTexture(target, texture);
     glBindSampler(0, sampler);
     glActiveTexture(active);
     glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
@@ -255,25 +264,31 @@ GLuint compile(GLenum kind, const char *text) {
   }
   return value;
 }
-void prepare_gl() {
+GLuint prepare_gl(bool external) {
+  auto &program = programs[external ? 1 : 0];
   EGLContext current = eglGetCurrentContext();
   require(current != EGL_NO_CONTEXT, "Video picture needs the render context");
   if (current != gl_owner || (program && !glIsProgram(program))) {
-    program = framebuffer = vao = 0;
+    programs = {};
+    framebuffer = vao = 0;
     gl_owner = current;
   }
   if (program)
-    return;
+    return program;
   const char *vs =
       "#version 300 es\nvoid main(){vec2 "
       "p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.-1.,0.,1.);}";
-  const char *fs = R"GLSL(#version 300 es
+  const std::string fs = std::string("#version 300 es\n") +
+                         (external ? "#extension GL_OES_EGL_image_external_essl3 : "
+                                     "require\nuniform highp samplerExternalOES source;\n"
+                                   : "uniform highp sampler2D source;\n") +
+                         R"GLSL(
 precision highp float;
-uniform sampler2D source;
 uniform vec2 target, source_size, span, uv_scale;
 uniform float fov;
 uniform int frame_layout, half_eyes, fisheye, flip_y, raw_output;
 out vec4 result;
+)GLSL" CHROMA_KEY_GLSL R"GLSL(
 vec3 linear_color(vec3 c){return mix(c/12.92,pow((c+0.055)/1.055,vec3(2.4)),step(vec3(0.04045),c));}
 void main(){
  vec2 uv=gl_FragCoord.xy/target;
@@ -286,7 +301,7 @@ void main(){
   float longitude=(local.x-0.5)*span.x,latitude=(0.5-local.y)*span.y;
   vec3 d=vec3(cos(latitude)*sin(longitude),sin(latitude),-cos(latitude)*cos(longitude));
   float radial=acos(clamp(-d.z,-1.,1.))/radians(fov*0.5);
-  if(radial>1.){result=vec4(0.,0.,0.,1.);return;}
+  if(radial>1.){result=vec4(0.,0.,0.,chroma_preset<0?1.:0.);return;}
   vec2 axis=length(d.xy)>0.000001?vec2(d.x,-d.y)/length(d.xy):vec2(0.);
   vec2 size=source_size*(frame_layout==1?vec2(0.5,1.):frame_layout==2?vec2(1.,0.5):vec2(1.));
   p=vec2(0.5)+0.5*radial*axis*(half_eyes==1?vec2(1.):min(size.x,size.y)/size);
@@ -294,9 +309,13 @@ void main(){
   if(frame_layout==1)p.x=(p.x+eye)*0.5;else if(frame_layout==2)p.y=(p.y+eye)*0.5;
  }
  vec3 c=texture(source,p*uv_scale).rgb;
- result=vec4(raw_output==1?c:linear_color(c),1.);
+ if(chroma_preset<0){result=vec4(raw_output==1?c:linear_color(c),1.);return;}
+ float dist=chroma_distance(c,chroma_preset);
+ float alpha=chroma_alpha_from_dist(dist,chroma_similarity,chroma_smoothness);
+ c=chroma_apply_despill(c,chroma_preset,dist,chroma_similarity,chroma_smoothness,chroma_despill);
+ result=vec4(linear_color(c)*alpha,alpha);
 })GLSL";
-  GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
+  GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs.c_str());
   program = glCreateProgram();
   glAttachShader(program, v);
   glAttachShader(program, f);
@@ -305,15 +324,23 @@ void main(){
   glDeleteShader(f);
   GLint ok = 0;
   glGetProgramiv(program, GL_LINK_STATUS, &ok);
-  require(ok, "Video picture shader linking failed");
-  glGenFramebuffers(1, &framebuffer);
-  glGenVertexArrays(1, &vao);
+  if (!ok) {
+    glDeleteProgram(program);
+    program = 0;
+    throw std::runtime_error("Video picture shader linking failed");
+  }
+  if (!framebuffer)
+    glGenFramebuffers(1, &framebuffer);
+  if (!vao)
+    glGenVertexArrays(1, &vao);
+  return program;
 }
 bool draw_picture(GLuint texture, bool lens, const float *v) {
   auto &p = state.picture;
   require(p.ready && p.index >= 0 && glIsTexture(texture), "Video picture source unavailable");
-  GlState saved;
-  prepare_gl();
+  const bool external = v[10] == 1;
+  GlState saved(external);
+  const auto program = prepare_gl(external);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffer);
   glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                          p.textures[p.index], 0);
@@ -330,11 +357,13 @@ bool draw_picture(GLuint texture, bool lens, const float *v) {
   glUseProgram(program);
   glBindVertexArray(vao);
   glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, texture);
+  glBindTexture(saved.target, texture);
   glBindSampler(0, 0);
-  const bool raw = GlState::srgb_control();
-  if (raw)
-    glDisable(GlState::kSrgb);
+  state.chroma.bind(program);
+  // Key in display space, premultiply in linear light, let the sRGB attachment encode.
+  const bool raw = GlState::srgb_control() && !state.chroma.enabled;
+  if (GlState::srgb_control())
+    GlState::set(GlState::kSrgb, !raw);
   glUniform1i(glGetUniformLocation(program, "raw_output"), raw);
   glUniform1i(glGetUniformLocation(program, "source"), 0);
   glUniform1i(glGetUniformLocation(program, "fisheye"), lens);
@@ -364,6 +393,27 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_vrpassthroughplayer_plugin_VideoL
     auto next = reinterpret_cast<XrSession>(uintptr_t(session));
     if (state.session != XR_NULL_HANDLE && state.session != next)
       invalidate_session();
+    // The vendor wrapper requests XR_FB_composition_layer_settings via project.godot.
+    if (state.instance != reinterpret_cast<XrInstance>(uintptr_t(instance)) ||
+        state.session != next) {
+      state.filters = false;
+      PFN_xrVoidFunction raw = nullptr;
+      auto lookup = reinterpret_cast<PFN_xrGetInstanceProcAddr>(uintptr_t(get));
+      if (XR_SUCCEEDED(lookup(XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties", &raw)) &&
+          raw) {
+        auto extensions = reinterpret_cast<PFN_xrEnumerateInstanceExtensionProperties>(raw);
+        uint32_t count = 0;
+        if (XR_SUCCEEDED(extensions(nullptr, 0, &count, nullptr)) && count <= 4096) {
+          std::vector<XrExtensionProperties> props(count);
+          for (auto &e : props)
+            e.type = XR_TYPE_EXTENSION_PROPERTIES;
+          if (XR_SUCCEEDED(extensions(nullptr, count, &count, props.data())))
+            for (auto &e : props)
+              if (std::string(e.extensionName) == XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME)
+                state.filters = true;
+        }
+      }
+    }
     state.instance = reinterpret_cast<XrInstance>(uintptr_t(instance));
     state.session = next;
     state.space = reinterpret_cast<XrSpace>(uintptr_t(space));
@@ -485,9 +535,12 @@ Java_org_vrpassthroughplayer_plugin_VideoLayerNative_drawImage(JNIEnv *env, jcla
                                                                jfloatArray parameters) {
   std::lock_guard<std::mutex> guard(mutex);
   try {
-    require(parameters && env->GetArrayLength(parameters) == 10, "Picture parameters invalid");
-    float v[10];
-    env->GetFloatArrayRegion(parameters, 0, 10, v);
+    // Optional field 10 selects an external decoder texture. Existing callers pass 10 floats.
+    const int size = parameters ? env->GetArrayLength(parameters) : 0;
+    require(size == 10 || size == 11, "Picture parameters invalid");
+    float v[11]{};
+    env->GetFloatArrayRegion(parameters, 0, size, v);
+    require(v[10] == 0 || v[10] == 1, "Picture texture target invalid");
     for (float f : v)
       require(std::isfinite(f), "Picture parameters invalid");
     if (!acquire_picture())
@@ -500,6 +553,9 @@ Java_org_vrpassthroughplayer_plugin_VideoLayerNative_drawImage(JNIEnv *env, jcla
       throw;
     }
     release_picture();
+    // Godot caches the layer payload, so a key change alone need not resubmit it.
+    for (int i = 0; i < state.count; ++i)
+      state.options[i].refresh_alpha(state.layers[i].base, state.chroma.enabled);
     return ok;
   } catch (const std::exception &e) {
     failure(env, e.what());
@@ -523,6 +579,7 @@ Java_org_vrpassthroughplayer_plugin_VideoLayerNative_setLayers(JNIEnv *env, jcla
     std::array<float, kLayers * kStride> values{};
     if (count)
       env->GetFloatArrayRegion(array, 0, count * kStride, values.data());
+    require(quest::valid_eye_groups(values.data(), count, kStride), "Video layer eyes incomplete");
     for (int i = 0; i < count; ++i) {
       const float *p = values.data() + i * kStride;
       for (int j = 0; j < kStride; ++j)
@@ -542,10 +599,6 @@ Java_org_vrpassthroughplayer_plugin_VideoLayerNative_setLayers(JNIEnv *env, jcla
         require(p[14] <= 6.283186f && p[15] <= 1.570797f && p[15] >= -1.570797f &&
                     p[16] >= -1.570797f && p[16] <= p[15],
                 "Equirect shape invalid");
-      if (count == 1)
-        require(p[1] == 0, "A single layer must show both eyes");
-      if (count == 2)
-        require(p[1] == i + 1, "Stereo layers must be a complete eye pair");
       float q = 0;
       for (int j = 5; j <= 8; ++j)
         q += p[j] * p[j];
@@ -553,7 +606,8 @@ Java_org_vrpassthroughplayer_plugin_VideoLayerNative_setLayers(JNIEnv *env, jcla
       require((image ? state.picture.handle : state.surface_chain) != XR_NULL_HANDLE &&
                   state.session != XR_NULL_HANDLE,
               "Layer source unavailable");
-      require(p[18] == 0 && p[26] == 0 && p[27] == 0, "Unsupported video layer options");
+      require(p[26] == 0 && quest::LayerOptions::valid(p, state.filters, quest::alpha_enabled()),
+              "Unsupported video layer options");
     }
     for (int i = 0; i < count; ++i) {
       const float *p = values.data() + i * kStride;
@@ -597,7 +651,7 @@ Java_org_vrpassthroughplayer_plugin_VideoLayerNative_setLayers(JNIEnv *env, jcla
                           p[14],
                           p[15],
                           p[16]};
-      layer.base.next = quest::image_layout_next(state.layout[i], p[17], nullptr);
+      state.options[i].apply(layer.base, p, quest::color_enabled(), state.chroma.enabled);
     }
     state.count = count;
     return JNI_TRUE;
@@ -611,6 +665,35 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_org_vrpassthroughplayer_plugin_VideoLayerNative_layerAddress(JNIEnv *, jclass, jint i) {
   std::lock_guard<std::mutex> guard(mutex);
   return i >= 0 && i < state.count ? reinterpret_cast<jlong>(&state.layers[i]) : 0;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_VideoLayerNative_filtersSupported(JNIEnv *, jclass) {
+  std::lock_guard<std::mutex> guard(mutex);
+  return state.filters;
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_VideoLayerNative_colorScaleBiasSupported(JNIEnv *, jclass) {
+  std::lock_guard<std::mutex> guard(mutex);
+  return quest::color_enabled();
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_VideoLayerNative_alphaBlendSupported(JNIEnv *, jclass) {
+  std::lock_guard<std::mutex> guard(mutex);
+  return quest::alpha_enabled();
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_vrpassthroughplayer_plugin_VideoLayerNative_setChromaKey(JNIEnv *, jclass,
+                                                                  jboolean enabled, jint preset,
+                                                                  jfloat similarity,
+                                                                  jfloat smoothness,
+                                                                  jfloat despill) {
+  std::lock_guard<std::mutex> guard(mutex);
+  quest::Chroma value{enabled == JNI_TRUE, preset, similarity, smoothness, despill};
+  if (value.enabled && !value.valid())
+    return JNI_FALSE;
+  state.chroma = value;
+  return JNI_TRUE;
 }
 
 #include "focus_readback.h"

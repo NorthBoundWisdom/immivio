@@ -39,4 +39,19 @@ internal object VideoLayerNative {
     @JvmStatic external fun setLayers(count: Int, values: FloatArray): Boolean
 
     @JvmStatic external fun layerAddress(index: Int): Long
+
+    @JvmStatic external fun filtersSupported(): Boolean
+
+    @JvmStatic external fun colorScaleBiasSupported(): Boolean
+
+    @JvmStatic external fun alphaBlendSupported(): Boolean
+
+    @JvmStatic
+    external fun setChromaKey(
+        enabled: Boolean,
+        keyColor: Int,
+        similarity: Float,
+        smoothness: Float,
+        despill: Float,
+    ): Boolean
 }

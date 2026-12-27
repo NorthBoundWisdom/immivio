@@ -132,14 +132,24 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     // queueEvent runs on the GL thread, but Godot can have released its EGL context
     // there. Native GL work must wait for an actual draw callback with a current context.
     private val controlledRenderTasks = ArrayBlockingQueue<Runnable>(16)
+    private val fileWorker =
+        ThreadPoolExecutor(
+            1,
+            1,
+            0,
+            TimeUnit.MILLISECONDS,
+            ArrayBlockingQueue(8),
+            { task -> Thread(task, "ImmivioFileRelease") },
+        )
+    private val fileRequests = HashMap<Int, Int>()
+    private val inputQueue = ArrayBlockingQueue<String>(256)
+    private var externalInput: ExternalInputProbe? = null
+    private val probingSound = AtomicBoolean(false)
+
     private val sources =
         MediaSources({ activity }) { id, json ->
-            if (!closed.get())
-                emitSignal(
-                    "media_list",
-                    id,
-                    json,
-                )
+            val request = synchronized(fileRequests) { fileRequests.remove(id) } ?: id
+            if (!closed.get()) emitSignal("media_list", request, json)
         }
     private val accounts = AccountManager { activity }
     private val mpv =
@@ -153,6 +163,7 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
             sources::sidecarAudio,
             sources::releaseMediaStream,
             sources::sidecarSubtitles,
+            sources::streams,
             sources::resolveShortcut,
         )
 
@@ -161,6 +172,11 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     }
 
     override fun getPluginName() = "QuestPlayer"
+
+    // Godot reads Android plugin extension paths during engine startup, before OpenXR.
+    override fun getPluginGDExtensionLibrariesPaths(): Set<String> =
+        if (VideoLayerNative.loaded) setOf("res://addons/quest_player/layer_extensions.gdextension")
+        else emptySet()
 
     /** Use the engine host's process restart/termination path so XR is created afresh. */
     @UsedByGodot
@@ -199,6 +215,8 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
             SignalInfo("local_subtitle_selected", String::class.java),
             SignalInfo("mpv_subtitle_import", Int::class.javaObjectType, String::class.java),
             SignalInfo("local_video_access", Int::class.javaObjectType, String::class.java),
+            SignalInfo("external_input", String::class.java),
+            SignalInfo("sound_output_probed", Int::class.javaObjectType, String::class.java),
             SignalInfo("mpv_state", Int::class.javaObjectType, String::class.java),
             SignalInfo("mpv_pair_available", Int::class.javaObjectType, String::class.java),
             SignalInfo("mpv_error", Int::class.javaObjectType, String::class.java),
@@ -399,16 +417,52 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         if (!closed.get()) sources.setFileManagement(enabled)
     }
 
-    @UsedByGodot
-    fun media_file_delete(json: String): Int = if (closed.get()) -1 else sources.deleteFile(json)
+    // Preserve MediaSources' request/result protocol while waiting off the render thread.
+    private fun changeFile(json: String, rename: Boolean): Int {
+        if (closed.get()) return -1
+        val uri = runCatching { JSONObject(json).getString("uri") }.getOrNull() ?: return -1
+        if (!uri.startsWith("file://") && !uri.startsWith("smb://")) return -1
+        val request = sources.nextId()
+        try {
+            fileWorker.execute {
+                try {
+                    mpv.awaitFileRelease(uri)
+                    if (closed.get()) return@execute
+                    synchronized(fileRequests) {
+                        val inner =
+                            if (rename) sources.renameFile(json, false)
+                            else sources.deleteFile(json)
+                        fileRequests[inner] = request
+                    }
+                } catch (error: Exception) {
+                    if (!closed.get())
+                        emitSignal(
+                            "media_list",
+                            request,
+                            JSONObject()
+                                .put("source", if (rename) "file_rename" else "file_delete")
+                                .put("uri", uri)
+                                .put("state", "error")
+                                .put("prepare", false)
+                                .put("inspect", false)
+                                .put("error", PlaybackErrors.safe(error.message))
+                                .toString(),
+                        )
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            return -1
+        }
+        return request
+    }
+
+    @UsedByGodot fun media_file_delete(json: String): Int = changeFile(json, false)
 
     @UsedByGodot
     fun media_file_rename_prepare(json: String): Int =
         if (closed.get()) -1 else sources.renameFile(json, true)
 
-    @UsedByGodot
-    fun media_file_rename(json: String): Int =
-        if (closed.get()) -1 else sources.renameFile(json, false)
+    @UsedByGodot fun media_file_rename(json: String): Int = changeFile(json, true)
 
     @UsedByGodot
     fun media_file_delete_prepare(json: String): Int =
@@ -450,6 +504,25 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
     @UsedByGodot
     fun media_server_request(json: String): Int =
         if (closed.get()) -1 else sources.serverRequest(json)
+
+    private fun serverAction(json: String, action: String): Int {
+        if (closed.get() || json.length > 32768) return -1
+        val req = runCatching { JSONObject(json) }.getOrNull() ?: return -1
+        if (action == "browse") req.put("all_libraries", true).put("mode", "search")
+        val selected =
+            if (action == "home" && req.optString("action") in setOf("home_latest", "home_resume"))
+                req.getString("action")
+            else action
+        return sources.serverRequest(req.put("action", selected).toString())
+    }
+
+    @UsedByGodot
+    fun media_server_preview(requestJson: String): Int = serverAction(requestJson, "preview")
+
+    @UsedByGodot
+    fun media_server_search_all(requestJson: String): Int = serverAction(requestJson, "browse")
+
+    @UsedByGodot fun media_server_home(requestJson: String): Int = serverAction(requestJson, "home")
 
     @UsedByGodot
     fun media_server_cancel(id: Int) {
@@ -564,6 +637,112 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
                 layer = true,
             )
         }
+
+    @UsedByGodot
+    fun seek_forward_keyframe(sessionId: Int, forward: Boolean): Boolean =
+        !closed.get() && mpv.forwardKeyframe(sessionId, forward)
+
+    @UsedByGodot
+    fun set_mpv_silent_output(silent: Boolean) {
+        if (!closed.get()) mpv.silentOutput = silent
+    }
+
+    @UsedByGodot
+    fun set_mpv_direct_output(enabled: Boolean) {
+        if (!closed.get()) mpv.directOutput = enabled
+    }
+
+    @UsedByGodot
+    fun set_mpv_network_cache_mib(mib: Int): Boolean {
+        if (closed.get() || mib !in 64..1024) return false
+        mpv.networkCacheMib = mib
+        return true
+    }
+
+    @UsedByGodot
+    fun set_mpv_read_hold(sessionId: Int, hold: Boolean): Boolean =
+        !closed.get() && mpv.readHold(sessionId, hold)
+
+    @UsedByGodot
+    fun mpv_network_stats(sessionId: Int): String =
+        if (closed.get()) "{}" else mpv.networkStats(sessionId)
+
+    @UsedByGodot
+    fun set_mpv_file_audio(sessionId: Int, gainStep: Int, quietBoost: Boolean): Boolean =
+        !closed.get() && mpv.fileAudio(sessionId, gainStep, quietBoost)
+
+    @UsedByGodot
+    fun set_mpv_secondary_subtitle_delay(sessionId: Int, delayMs: Int): Boolean =
+        !closed.get() && mpv.secondaryDelay(sessionId, delayMs)
+
+    @UsedByGodot
+    fun set_mpv_sync_with_secondary(
+        sessionId: Int,
+        subMs: Int,
+        audioMs: Int,
+        secondaryMs: Int,
+    ): Boolean = !closed.get() && mpv.setSync(sessionId, subMs, audioMs, secondaryMs)
+
+    @UsedByGodot
+    fun frame_step_mpv_video(sessionId: Int, forward: Boolean): Boolean =
+        !closed.get() && mpv.frameStep(sessionId, forward)
+
+    @UsedByGodot
+    fun pump_mpv_text_subtitles(sessionId: Int): Boolean =
+        !closed.get() && mpv.pumpSubtitles(sessionId)
+
+    @JvmOverloads
+    @UsedByGodot
+    fun probe_sound_output(sessionId: Int = 0): Boolean {
+        if (closed.get() || !probingSound.compareAndSet(false, true)) return false
+        Thread(
+                {
+                    try {
+                        val result = SoundOutputProbe.run()
+                        if (signalsReady && !closed.get())
+                            emitSignal("sound_output_probed", sessionId, result.toString())
+                    } finally {
+                        probingSound.set(false)
+                    }
+                },
+                "ImmivioSoundProbe",
+            )
+            .start()
+        return true
+    }
+
+    @UsedByGodot
+    fun external_input_poll(): String = if (closed.get()) "" else inputQueue.poll().orEmpty()
+
+    @UsedByGodot
+    fun video_layer_filters_supported(): Boolean =
+        !closed.get() && VideoLayerNative.loaded && VideoLayerNative.filtersSupported()
+
+    @UsedByGodot
+    fun video_layer_color_scale_bias(): Boolean =
+        !closed.get() && VideoLayerNative.loaded && VideoLayerNative.colorScaleBiasSupported()
+
+    @UsedByGodot
+    fun video_layer_alpha_blend(): Boolean =
+        !closed.get() && VideoLayerNative.loaded && VideoLayerNative.alphaBlendSupported()
+
+    @UsedByGodot
+    fun set_mpv_chroma_key(
+        enabled: Boolean,
+        keyColor: Int,
+        similarity: Double,
+        smoothness: Double,
+        despill: Double,
+    ): Boolean =
+        !closed.get() &&
+            VideoLayerNative.loaded &&
+            VideoLayerNative.setChromaKey(
+                enabled,
+                keyColor,
+                similarity.toFloat(),
+                smoothness.toFloat(),
+                despill.toFloat(),
+            )
 
     @UsedByGodot
     fun set_video_vsync(display: Long, period: Long, lead: Long): Boolean =
@@ -851,6 +1030,19 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
         activity?.applicationContext?.let { CrashRecords.start(it) }
         signalsReady = true
         activity?.runOnUiThread {
+            if (!closed.get() && externalInput == null) {
+                externalInput = activity?.let { host ->
+                    ExternalInputProbe.install(host) { payload ->
+                        if (signalsReady && !closed.get() && appForeground) {
+                            if (!inputQueue.offer(payload)) {
+                                inputQueue.poll()
+                                inputQueue.offer(payload)
+                            }
+                            emitSignal("external_input", payload)
+                        }
+                    }
+                }
+            }
             if (!closed.get() && presenceMonitor == null) {
                 activity?.applicationContext?.let { context ->
                     presenceMonitor =
@@ -894,6 +1086,7 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
 
     override fun onMainPause() {
         appForeground = false
+        inputQueue.clear()
         thumbnails.cancel()
         if (!closed.get()) {
             CrashRecords.foreground(false)
@@ -932,6 +1125,8 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
             keyboard.close()
             thumbnails.close()
             Handler(Looper.getMainLooper()).post {
+                externalInput?.close()
+                externalInput = null
                 presenceMonitor?.close()
                 presenceMonitor = null
             }
@@ -942,6 +1137,8 @@ class QuestPlayerPlugin(godot: Godot) : GodotPlugin(godot) {
             subtitlePicker.close()
             localAccess.close()
             probe.shutdownNow()
+            fileWorker.shutdownNow()
+            inputQueue.clear()
             mpv.shutdown()
             sources.close()
         }

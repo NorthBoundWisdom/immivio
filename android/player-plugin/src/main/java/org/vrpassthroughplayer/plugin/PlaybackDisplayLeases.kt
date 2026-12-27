@@ -27,5 +27,6 @@ internal class PlaybackDisplayLeases {
     val leases = HashMap<Long, Lease>()
     val alphaUploads = HashMap<Long, ReadyMask>()
     val pairs = HashMap<Long, JSONObject>()
-    val retiring = HashSet<Long>()
+    // Bridge token -> MPV producer retained through the consumer GPU fence.
+    val retiring = HashMap<Long, Long>()
 }

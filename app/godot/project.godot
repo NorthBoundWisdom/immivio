@@ -29,6 +29,8 @@ openxr/enabled=true
 openxr/reference_space=2
 openxr/default_action_map="res://openxr_action_map.tres"
 ; Hold the chosen video/UI quality under segmentation load.
+openxr/extensions/automatically_request_runtime_permissions=false
+openxr/extensions/meta/composition_layer_settings=true
 openxr/extensions/meta/dynamic_resolution=false
 openxr/extensions/hand_tracking=true
 openxr/extensions/hand_interaction_profile=true
