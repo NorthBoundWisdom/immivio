@@ -236,87 +236,145 @@ func _run() -> void:
 
 
 func check_hubs(menu: Node3D, state: Dictionary) -> void:
-	var bar := {}
-	for button in menu.controls_snapshot():
-		bar[button.target] = true
+	var encoding := {
+		"key": "subtitle_encoding", "value": 1, "choices": [{"value": 1, "label": "Auto"}]
+	}
 	state.merge(
 		{
 			"stereo": true,
 			"stereo_focus_mode": 2,
-			"crop_mode": "manual",
-			"dual_subtitles": true,
 			"dual_subtitles_available": true,
 			"subtitle_options": [{"id": 1}, {"id": 2}, {"id": 3}, {"id": 4}],
-			"subtitle_encoding_row":
-			{"key": "subtitle_encoding", "value": 1, "choices": [{"value": 1, "label": "Auto"}]},
-			"sound_warning": true,
-			"secondary_sync": true,
-			"chapters": []
-		}
+			"chapters": [],
+			"queue_items": [],
+			"intro_here": 10,
+			"outro_here": 20
+		},
+		true
 	)
 	for i in 6:
 		state.chapters.append({"id": str(i), "position_ms": i * 1000, "title": "Chapter"})
-	var heights := [.58, .86, .78, .64, .66]
-	for geometry in [0, 1, 2]:
-		state.geometry = geometry
+		state.queue_items.append({"uri": str(i), "title": "Video"})
+		state.bookmarks.append({"id": str(i), "position_ms": 35000 + i * 3000})
+	menu.refresh()
+	var bar := {}
+	for button in menu.controls_snapshot():
+		bar[button.target] = true
+	var heights := [.58, .86, .78, .66, .66]
+	for geometry in [0, 1, 2, 3]:
+		for dense in [true, false]:
+			state.geometry = geometry
+			state.crop_mode = "manual" if dense else "auto"
+			state.dual_subtitles = dense
+			state.subtitle_encoding_row = encoding if dense else {}
+			state.secondary_sync = dense
+			state.sound_warning = dense
+			state.viewing_eye = 0 if dense else 1
+			state.playing = not dense
+			menu.refresh()
+			var count := 0
+			for index in Menu.PlaybackPopups.HUBS.size():
+				for key in Menu.PlaybackPopups.HUBS[index]:
+					var tab := Menu.PlaybackPopups.tab_target(key)
+					menu.test_activate(tab)
+					var targets := check_layout(menu, bar, key, heights[index])
+					# The screen form can still be drawn after switching to immersive video.
+					if key != "screen" or geometry == 0:
+						check(targets.has(tab), key + " tab present")
+					if key == "subtitles":
+						check(
+							(
+								targets.has(Menu.SUBTITLE_ROW + 2)
+								and targets.has(Menu.SUBTITLE_ROW + 3) != dense
+							),
+							"Track capacity follows dual and encoding rows"
+						)
+						menu.test_activate(Menu.SUBTITLE_DOWN)
+						check(
+							check_layout(menu, bar, key, heights[index]).has(Menu.SUBTITLE_ROW + 4),
+							"Last subtitle reachable"
+						)
+					if key == "repeat":
+						check(targets.has(832) and not targets.has(833), "Three repeat rows")
+						menu.test_activate(829)
+						check_layout(menu, bar, key, heights[index])
+					count += 1
+			check(count == 17, "All hub tabs exercised")
+	for dual in [true, false]:
+		state.dual_subtitles = dual
+		state.subtitle_encoding_row = {} if dual else encoding
 		menu.refresh()
-		for index in Menu.PlaybackPopups.HUBS.size():
-			for key in Menu.PlaybackPopups.HUBS[index]:
-				if geometry != 0 and key == "screen":
-					continue
-				var tab := Menu.PlaybackPopups.tab_target(key)
-				menu.test_activate(tab)
-				var top: float = .285 + heights[index]
-				var panels := 0
-				for node in menu.get_children():
-					if (
-						node.has_meta("xr_ui_panel")
-						and not node.is_queued_for_deletion()
-						and is_equal_approx(node.mesh.size.x, 1.12)
-					):
-						panels += 1
-						check(
-							(
-								absf(node.mesh.size.y - heights[index]) < .001
-								and absf(node.position.y + node.mesh.size.y / 2 - top) < .001
-							),
-							key + " fixed height and top"
-						)
-				check(panels == 1, key + " has one panel")
-				var rects := {}
-				for button in menu.controls_snapshot():
-					if bar.has(button.target):
-						continue
-					var rect: Rect2 = button.rect
-					var strip: bool = (
-						button.target == Menu.QUICK_CLOSE
-						or (
-							button.target >= Menu.PlaybackPopups.TAB_BASE
-							and (
-								button.target
-								< (
-									Menu.PlaybackPopups.TAB_BASE
-									+ Menu.PlaybackPopups.TAB_LABELS.size()
-								)
-							)
-						)
-					)
-					if strip:
-						check(absf(rect.get_center().y - top + .046) < .001, key + " fixed strip")
-					else:
-						check(
-							(
-								rect.position.y >= .31
-								and rect.end.y <= top - .11
-								and rect.position.x >= -.56
-								and rect.end.x <= .56
-							),
-							"%s bounds %s %s" % [key, button.target, rect]
-						)
-					for other in rects:
-						check(
-							not rect.intersects(rects[other]),
-							"%s overlap %s %s" % [key, button.target, other]
-						)
-					rects[button.target] = rect
-				check(rects.has(tab), key + " tab present")
+		menu.test_activate(Menu.PlaybackPopups.tab_target("subtitles"))
+		check(
+			not check_layout(menu, bar, "subtitles", .66).has(Menu.SUBTITLE_ROW + 3),
+			"Either extra row limits capacity"
+		)
+		menu.test_activate(Menu.QUICK_CLOSE)
+	menu.test_activate(Menu.QUEUE_SETTINGS)
+	check_layout(menu, bar, "queue", .66)
+	menu.test_activate(menu.queue_menu.actions.find_key("toggle_edit"))
+	check_layout(menu, bar, "queue edit", .66)
+	menu.test_activate(Menu.QUICK_CLOSE)
+	menu.bookmarks.test_activate(Menu.BookmarkMenu.LIST, {}, "toolbar")
+	check_layout(menu, bar, "bookmarks", .66)
+
+
+func check_layout(menu: Node3D, bar: Dictionary, key: String, height: float) -> Dictionary:
+	var top := .285 + height
+	var panels := 0
+	for node in menu.get_children():
+		if (
+			node.has_meta("xr_ui_panel")
+			and not node.is_queued_for_deletion()
+			and is_equal_approx(node.mesh.size.x, 1.12)
+		):
+			panels += 1
+			check(
+				(
+					is_equal_approx(node.mesh.size.y, height)
+					and is_equal_approx(node.position.y + node.mesh.size.y / 2, top)
+				),
+				key + " fixed height and top"
+			)
+	check(panels == 1, key + " has one panel")
+	var rects := {}
+	for button in menu.controls_snapshot():
+		if bar.has(button.target):
+			continue
+		var rect: Rect2 = button.rect
+		var target: int = button.target
+		var strip := (
+			target in [Menu.QUICK_CLOSE, Menu.BookmarkMenu.CLOSE]
+			or (
+				target >= Menu.PlaybackPopups.TAB_BASE
+				and target < Menu.PlaybackPopups.TAB_BASE + Menu.PlaybackPopups.TAB_LABELS.size()
+			)
+		)
+		if key.begins_with("queue"):
+			strip = (
+				strip
+				or (
+					menu.queue_menu.actions.get(target, "")
+					in ["toggle_shuffle", "toggle_loop", "toggle_edit", "queue_add"]
+				)
+			)
+		check(
+			rect.position.x >= -.52 and rect.end.x <= .52 and rect.position.y >= .295,
+			"%s bounds %s %s" % [key, target, rect]
+		)
+		if strip:
+			check(
+				(
+					is_equal_approx(rect.get_center().y, top - .048)
+					and rect.end.y <= top
+					and rect.position.y >= top - .081
+				),
+				key + " fixed strip"
+			)
+		else:
+			check(rect.end.y <= top - .081, "%s clears tabs %s" % [key, target])
+		check(not rects.has(target), "%s unique target %s" % [key, target])
+		for other in rects:
+			check(not rect.intersects(rects[other]), "%s overlap %s %s" % [key, target, other])
+		rects[target] = rect
+	return rects

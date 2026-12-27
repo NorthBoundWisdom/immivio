@@ -13,80 +13,85 @@ func _init(owner: Node3D) -> void:
 
 
 ## Playing is the default; ordering and removal stay behind Edit so rows read as a plain list.
+const ICON := .058
+const STEP := ICON + .015
+
+
 func draw() -> void:
-	var panel: MeshInstance3D = menu._quad(
-		Vector2(1.12, 0.445), Vector3(0, 0.4975, 0.001), Color(menu.PANEL, 0.96), 10
-	)
-	panel.material_override.set_shader_parameter("corner_radius", 0.036)
-	menu.add_child(panel)
-	menu._decorations.append(panel)
+	var grid = menu.playback_popups
 	actions.clear()
 	var entries: Array = menu._state.get("queue_items", [])
 	if entries.is_empty():
 		editing = false
-	offset = clampi(offset, 0, maxi(0, ((entries.size() - 1) / ROWS) * ROWS))
-	var heading: Label3D = menu._label(
-		menu.I18n.t("Queue") + ("  %d" % entries.size() if not entries.is_empty() else ""),
-		Vector3(-0.49, 0.675, 0.004),
-		20
+	var pages := maxi(1, ceili(float(entries.size()) / ROWS))
+	offset = clampi(offset, 0, (pages - 1) * ROWS)
+	var header: float = grid.list_panel("Queue", entries.size(), menu.QUICK_CLOSE)
+	var right: float = grid.X_RIGHT - ICON / 2
+	icon(
+		"toggle_shuffle",
+		"shuffle",
+		"Shuffle",
+		right - 4 * STEP,
+		header,
+		true,
+		menu._state.get("queue_shuffle", false)
 	)
-	heading.font = menu.ui_font_bold()
-	heading.modulate = menu.TEXT
-	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	menu._decoration(Vector2(0.98, 0.0018), Vector2(0, 0.640), menu.DIVIDER)
-	var shuffle: bool = menu._state.get("queue_shuffle", false)
-	var repeat: bool = menu._state.get("queue_loop", false)
-	icon("toggle_shuffle", "shuffle", "Shuffle", 0.14, true, shuffle)
-	icon("toggle_loop", "loop", "Repeat queue", 0.215, true, repeat)
-	icon("queue_add", "plus", "Add videos", 0.325)
+	icon(
+		"toggle_loop",
+		"loop",
+		"Repeat queue",
+		right - 3 * STEP,
+		header,
+		true,
+		menu._state.get("queue_loop", false)
+	)
+	icon("queue_add", "plus", "Add videos", right - 2 * STEP, header)
 	icon(
 		"toggle_edit",
 		"check" if editing else "edit",
 		"Done" if editing else "Edit",
-		0.40,
+		right - STEP,
+		header,
 		not entries.is_empty(),
 		editing
 	)
-	menu._glyph(menu.QUICK_CLOSE, "close", Vector2(0.49, 0.675), 0.06, true, menu.I18n.t("Close"))
 	var current: String = menu._state.get("queue_entry_uri", "")
 	for i in range(offset, mini(entries.size(), offset + ROWS)):
-		var y := 0.605 - (i - offset) * 0.07
-		var width := 0.76 if editing else 1.0
-		button(
-			"queue_play_" + str(i),
+		var y: float = grid.take_row(grid.LIST_PITCH)
+		var width: float = grid.CONTENT_W - (3 * STEP if editing else 0)
+		grid.list_button(
+			_target("queue_play_" + str(i)),
 			str(i + 1) + "   " + str(entries[i].title),
-			Vector2(-0.50 + width / 2, y),
-			Vector2(width, 0.06)
+			y,
+			width,
+			true,
+			entries[i].uri == current
 		)
-		var row: Dictionary = menu._buttons.back()
-		var label: Label3D = row.node.get_child(0)
-		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-		label.position.x = -width / 2 + 0.025
-		if entries[i].uri == current:
-			row.base_color = menu.SELECTED
-			row.node.material_override.set_shader_parameter("surface_color", menu.SELECTED)
-			label.modulate = menu.ACCENT_HOVER
-			label.font = menu.ui_font_bold()
 		if editing:
-			icon("queue_up_" + str(i), "arrow_up", "", 0.31, i > 0, false, y)
-			icon("queue_down_" + str(i), "arrow_down", "", 0.38, i + 1 < entries.size(), false, y)
-			icon("queue_remove_" + str(i), "close", "", 0.47, true, false, y)
+			icon("queue_up_" + str(i), "arrow_up", "", right - 2 * STEP, y, i > 0)
+			icon("queue_down_" + str(i), "arrow_down", "", right - STEP, y, i + 1 < entries.size())
+			icon("queue_remove_" + str(i), "close", "", right, y)
 	if entries.is_empty():
-		menu._label(menu.I18n.t("Queue is empty"), Vector3(0, 0.50, 0.004), 18).modulate = (
-			menu.MUTED
-		)
-	var pages := ceili(float(entries.size()) / ROWS)
-	if pages > 1:
-		icon("page_previous", "previous", "", -0.09, offset > 0, false, 0.315)
-		menu._label("%d / %d" % [offset / ROWS + 1, pages], Vector3(0, 0.315, 0.004), 14)
-		icon("page_next", "next", "", 0.09, offset + ROWS < entries.size(), false, 0.315)
+		grid.empty_message("Queue is empty")
+	grid._footer_pager(_target("page_previous"), _target("page_next"), offset / ROWS + 1, pages)
 	if editing:
-		var id := BASE + actions.size()
-		actions[id] = "queue_clear"
-		menu._control_button(
-			id, menu.I18n.t("Clear queue"), Vector2(0.37, 0.315), 0.26, true, "trash"
+		const CLEAR_W := .30
+		grid._button(
+			_target("queue_clear"),
+			menu.I18n.t("Clear queue"),
+			Vector2(grid.X_RIGHT - CLEAR_W / 2, grid.FOOTER_Y),
+			CLEAR_W,
+			true,
+			.052,
+			"trash"
 		)
 	menu.choices.finish()
+
+
+func _target(operation: String) -> int:
+	var id := BASE + actions.size()
+	actions[id] = operation
+	return id
 
 
 func icon(
@@ -94,22 +99,20 @@ func icon(
 	glyph: String,
 	tip: String,
 	x: float,
+	y: float,
 	enabled: bool = true,
-	active: bool = false,
-	y: float = 0.675
+	active: bool = false
 ) -> void:
-	var id := BASE + actions.size()
-	actions[id] = operation
-	menu._button(id, "", Vector2(x, y), Vector2(0.06, 0.06), enabled, glyph, active)
-	if not tip.is_empty():
-		menu._tips[id] = menu.I18n.t(tip)
-
-
-func button(operation: String, title: String, centre: Vector2, size: Vector2) -> void:
-	var id := BASE + actions.size()
-	actions[id] = operation
-	menu._button(id, menu._fit_title(title, "", size.x - 0.06, 16), centre, size)
-	(menu._buttons.back().node.get_child(0) as Label3D).font_size = 16
+	menu._round(
+		_target(operation),
+		glyph,
+		Vector2(x, y),
+		ICON,
+		enabled,
+		active,
+		menu.I18n.t(tip) if not tip.is_empty() else ""
+	)
+	menu._buttons.back().keep_visible = true
 
 
 func action(target: int) -> bool:

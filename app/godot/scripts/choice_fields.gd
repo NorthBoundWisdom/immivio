@@ -71,7 +71,7 @@ func _button(
 		centre = Vector2(local.x, local.y)
 		field_z = local.z + 0.004
 		parent = container
-	menu._control_button(target, label, centre, size.x, true, "", false, parent)
+	menu._control_button(target, label, centre, size.x, true, "", false, parent, size.y)
 	var button: Dictionary = menu._buttons.back()
 	if field_z > 0:
 		button.node.position.z = field_z
@@ -98,7 +98,10 @@ func field(
 				value_label = menu.I18n.t(option.label)
 		var target := BASE + targets.size()
 		targets[target] = {"kind": "disabled"}
-		menu._control_button(target, value_label, centre, width, false, "", false, parent)
+		menu._control_button(target, value_label, centre, width, false, "", false, parent, height)
+		menu._buttons.back().keep_visible = true
+		menu._buttons.back().node.material_override.render_priority = 13
+		menu._buttons.back().node.get_child(0).render_priority = 14
 		if _raise_control.is_valid():
 			_raise_control.call(menu._buttons.back().node)
 		menu._tips[target] = menu.I18n.t(str(row.get("hint", "")))
@@ -108,7 +111,7 @@ func field(
 		return
 	var options: Array = row.choices
 	var key: String = row.key
-	if options.size() <= 2 or row.get("compact", false):
+	if (options.size() <= 2 and key != "audio_track") or row.get("compact", false):
 		var tray_inset := 0.005
 		var gap := 0.006
 		var tray_pos := Vector3(centre.x, centre.y, 0.001 if parent != null else 0.002)
@@ -140,14 +143,6 @@ func field(
 				is_selected
 			)
 			var button: Dictionary = menu._buttons.back()
-			var rect_center: Vector2 = button.rect.get_center()
-			button.rect = Rect2(
-				rect_center - Vector2(cell, seg_height) * 0.5, Vector2(cell, seg_height)
-			)
-			button.node.mesh.size.y = seg_height
-			button.node.material_override.set_shader_parameter(
-				"surface_size", button.node.mesh.size
-			)
 			button.node.material_override.set_shader_parameter("corner_radius", 0.014)
 			if parent == null:
 				button.node.position.z = 0.003
@@ -215,11 +210,6 @@ func _slider(parent: Node3D, row: Dictionary, centre: Vector2, width: float, hei
 		parent
 	)
 	var button: Dictionary = menu._buttons.back()
-	var centre_y: float = button.rect.get_center().y
-	button.rect.size.y = height
-	button.rect.position.y = centre_y - height / 2
-	button.node.mesh.size.y = height
-	button.node.material_override.set_shader_parameter("surface_size", button.node.mesh.size)
 	button.base_color = Color(menu.TILE, 0)
 	button.node.material_override.set_shader_parameter("surface_color", button.base_color)
 	var node: MeshInstance3D = button.node

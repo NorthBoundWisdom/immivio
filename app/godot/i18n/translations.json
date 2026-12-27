@@ -1,5 +1,10 @@
 {
   "zh": {
+    "Projection": "投影",
+    "Stereo": "立体模式",
+    "Lens FOV": "镜头视场角",
+    "Presets": "预设",
+    "No chapters": "暂无章节",
     "3D / PGS": "3D / PGS",
     "Skip / Frame": "跳过 / 逐帧",
     "Playback & timing": "播放与同步",
@@ -715,6 +720,11 @@
     "Delay unsupported by player": "播放器不支持此延迟"
   },
   "zh_Hant": {
+    "Projection": "投影",
+    "Stereo": "立體模式",
+    "Lens FOV": "鏡頭視角",
+    "Presets": "預設",
+    "No chapters": "沒有章節",
     "3D / PGS": "3D / PGS",
     "Skip / Frame": "跳過 / 逐格",
     "Playback & timing": "播放與同步",
@@ -1430,6 +1440,11 @@
     "Delay unsupported by player": "播放器不支援此延遲"
   },
   "ja": {
+    "Projection": "投影方式",
+    "Stereo": "立体表示",
+    "Lens FOV": "レンズ画角",
+    "Presets": "プリセット",
+    "No chapters": "チャプターなし",
     "3D / PGS": "3D / PGS",
     "Skip / Frame": "スキップ / コマ送り",
     "Playback & timing": "再生と同期",
@@ -2145,6 +2160,11 @@
     "Delay unsupported by player": "プレーヤーがこの遅延に対応していません"
   },
   "es": {
+    "Projection": "Proyección",
+    "Stereo": "Estéreo",
+    "Lens FOV": "Campo de visión de la lente",
+    "Presets": "Preajustes",
+    "No chapters": "Sin capítulos",
     "3D / PGS": "3D / PGS",
     "Skip / Frame": "Saltar / Fotograma",
     "Playback & timing": "Reproducción y sincronización",
@@ -2860,6 +2880,11 @@
     "Delay unsupported by player": "El reproductor no admite este retraso"
   },
   "ko": {
+    "Projection": "투영 방식",
+    "Stereo": "입체 모드",
+    "Lens FOV": "렌즈 시야각",
+    "Presets": "프리셋",
+    "No chapters": "챕터 없음",
     "3D / PGS": "3D / PGS",
     "Skip / Frame": "건너뛰기 / 프레임",
     "Playback & timing": "재생 및 동기화",
@@ -3575,6 +3600,11 @@
     "Delay unsupported by player": "플레이어에서 이 지연을 지원하지 않습니다"
   },
   "de": {
+    "Projection": "Projektion",
+    "Stereo": "Stereo",
+    "Lens FOV": "Objektivsichtfeld",
+    "Presets": "Vorgaben",
+    "No chapters": "Keine Kapitel",
     "3D / PGS": "3D / PGS",
     "Skip / Frame": "Sprung / Einzelbild",
     "Playback & timing": "Wiedergabe und Timing",

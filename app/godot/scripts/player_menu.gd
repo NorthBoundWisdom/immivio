@@ -853,7 +853,7 @@ func _scroll_subtitles(rows: int) -> void:
 	var offset := clampi(
 		_subtitle_offset + rows,
 		0,
-		maxi(0, playback_popups.subtitle_tracks().size() - SUBTITLE_ROWS)
+		maxi(0, playback_popups.subtitle_tracks().size() - playback_popups.visible_tracks)
 	)
 	if offset != _subtitle_offset:
 		_subtitle_offset = offset
@@ -1494,7 +1494,7 @@ func _activate(target: int) -> void:
 	bookmarks.opened = false
 	if _subtitle_open:
 		if target in [SUBTITLE_UP, SUBTITLE_DOWN]:
-			_scroll_subtitles(-SUBTITLE_ROWS if target == SUBTITLE_UP else SUBTITLE_ROWS)
+			_scroll_subtitles(playback_popups.visible_tracks * (-1 if target == SUBTITLE_UP else 1))
 			return
 		if _subtitle_ids.has(target):
 			if not _buttons.any(func(button): return button.target == target and button.enabled):

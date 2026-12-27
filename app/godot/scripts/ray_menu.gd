@@ -556,11 +556,12 @@ func _control_button(
 	enabled: bool = true,
 	icon: String = "",
 	primary: bool = false,
-	parent: Node3D = null
+	parent: Node3D = null,
+	height: float = CONTROL_HEIGHT
 ) -> void:
 	var inset := 0.075 if not icon.is_empty() and not text.is_empty() else 0.04
 	var caption := _fit_title(text, "", width - inset, CONTROL_FONT_SIZE)
-	_button(target, caption, centre, Vector2(width, CONTROL_HEIGHT), enabled, "", primary, parent)
+	_button(target, caption, centre, Vector2(width, height), enabled, "", primary, parent)
 	var button: Dictionary = _buttons.back()
 	var label: Label3D = button.node.get_child(0)
 	label.font_size = CONTROL_FONT_SIZE

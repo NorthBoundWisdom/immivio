@@ -129,44 +129,38 @@ func draw_popup() -> void:
 	if not opened:
 		return
 	var entries := _markers()
-	offset = clampi(offset, 0, maxi(0, entries.size() - ROWS))
-	var panel = menu._quad(Vector2(0.84, 0.45), Vector3(0, 0.505, 0.001), menu.PANEL, 10)
-	panel.material_override.set_shader_parameter("corner_radius", 0.036)
-	menu.add_child(panel)
-	menu._decorations.append(panel)
-	var heading: Label3D = menu._label(
-		menu.I18n.t("Bookmarks") + " · " + str(entries.size()), Vector3(-0.36, 0.685, 0.01), 21
-	)
-	heading.font = menu.ui_font_bold()
-	heading.modulate = menu.TEXT
-	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	menu._glyph(CLOSE, "close", Vector2(0.355, 0.685), 0.065, true, menu.I18n.t("Close"))
-	menu._decoration(Vector2(0.72, 0.0018), Vector2(0, 0.648), menu.DIVIDER)
+	var grid = menu.playback_popups
+	var pages := maxi(1, ceili(float(entries.size()) / ROWS))
+	offset = clampi(offset, 0, (pages - 1) * ROWS)
+	grid.list_panel("Bookmarks", entries.size(), CLOSE)
 	if entries.is_empty():
-		menu._label(menu.I18n.t("No bookmarks"), Vector3(0, 0.49, 0.01), 20)
+		grid.empty_message("No bookmarks")
 	for row in mini(ROWS, entries.size() - offset):
 		var item: Dictionary = entries[offset + row]
-		var y := 0.61 - row * 0.066
+		var y: float = grid.take_row(grid.LIST_PITCH)
 		var enabled: bool = (
 			menu._state.get("bookmark_seekable", false)
 			and int(item.position_ms) < int(menu._state.get("duration_ms", 0))
 		)
-		menu._button(
+		grid.list_button(
 			ROW + row,
 			menu._time(int(item.position_ms)),
-			Vector2(-0.065, y),
-			Vector2(0.51, 0.058),
+			y,
+			grid.CONTENT_W - grid.ARROW_W - grid.GAP,
 			enabled
 		)
-		menu._glyph(
-			DELETE + row, "trash", Vector2(0.275, y), 0.058, true, menu.I18n.t("Delete bookmark")
+		menu._round(
+			DELETE + row,
+			"trash",
+			Vector2(grid.X_RIGHT - grid.ARROW_W / 2, y),
+			grid.CLOSE_SIZE,
+			true,
+			false,
+			menu.I18n.t("Delete bookmark")
 		)
 		targets[ROW + row] = {"kind": "seek", "id": item.id}
 		targets[DELETE + row] = {"kind": "delete", "id": item.id}
-	menu._button(UP, "↑", Vector2(0.365, 0.57), Vector2.ONE * 0.055, offset > 0)
-	menu._button(
-		DOWN, "↓", Vector2(0.365, 0.37), Vector2.ONE * 0.055, offset + ROWS < entries.size()
-	)
+	grid._footer_pager(UP, DOWN, offset / ROWS + 1, pages)
 
 
 func _belongs(target: int) -> bool:
@@ -206,7 +200,9 @@ func update(hand: String, origin: Vector3, direction: Vector3, tracked: bool) ->
 		capture.moved = true
 	if capture.moved and int(capture.target) >= ROW and int(capture.target) < DELETE + ROWS:
 		var next := clampi(
-			int(capture.offset) + roundi(delta.y / 0.066), 0, maxi(0, _markers().size() - ROWS)
+			int(capture.offset) + roundi(delta.y / menu.playback_popups.LIST_PITCH) * ROWS,
+			0,
+			maxi(0, (_markers().size() - 1) / ROWS * ROWS)
 		)
 		if next != offset:
 			offset = next
@@ -280,7 +276,7 @@ func stick_scroll(y: float, delta: float) -> void:
 		return
 	scroll -= y * delta * 8
 	if absf(scroll) >= 1:
-		offset += int(scroll)
+		offset += int(scroll) * ROWS
 		scroll -= int(scroll)
 		menu.refresh()
 
